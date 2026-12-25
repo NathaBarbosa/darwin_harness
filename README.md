@@ -18,6 +18,8 @@ hardness_0.1/
 │   ├── sandbox.py                # run_python: executa Python em container Docker isolado
 │   ├── terminal.py               # run_terminal: terminal no host com aprovação humana
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
+│   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
+│   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
 │   └── cli.py                    # terminal interativo + streaming + aprovação
 └── tests/
@@ -172,6 +174,15 @@ TERMINAL_TIMEOUT=60
 #TERMINAL_AUDIT_LOG=
 WEB_FETCH_MAX_CHARS=30000
 ```
+
+## Deep research
+
+A tool `deep_research(task)` faz **pesquisa agêntica** em um subgrafo: planeja consultas, busca com `web_search`, lê páginas com `web_fetch` dentro do orçamento de `RESEARCH_MAX_TOOL_CALLS` chamadas (padrão 12) e sintetiza um **relatório Markdown com fontes numeradas** (Resumo / Achados / Fontes, com Limitações quando houver falhas).
+
+- O relatório volta inline no resultado da tool (truncado em 20k chars) e, **em conversa com `thread_id`**, o arquivo completo é salvo no workspace da thread (`relatorio-*.md`).
+- O subgrafo só tem as tools de web: a pesquisa **nunca pausa para aprovação** e o estado intermediário não vaza para a conversa.
+- Falhas web (CAPTCHA, timeouts) não derrubam o research: o relatório é gerado com o coletado e as limitações anotadas; se nada for coletado, devolve mensagem amigável.
+- Um research leva **minutos** (várias chamadas de LLM) e não imprime progresso no CLI.
 
 ## Testes
 

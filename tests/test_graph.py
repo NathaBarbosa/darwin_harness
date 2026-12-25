@@ -61,6 +61,7 @@ def _settings() -> Settings:
         terminal_timeout=60,
         terminal_audit_log=".terminal-audit-test.log",
         web_fetch_max_chars=30000,
+        research_max_tool_calls=12,
         langsmith_tracing=False,
         langsmith_endpoint="https://aws.api.smith.langchain.com",
         langsmith_agent_id=None,

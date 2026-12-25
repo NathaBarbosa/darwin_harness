@@ -16,6 +16,11 @@ Proteções (mudança ``approved-terminal-web-fetch``, design D3/D4):
 
 Sem novas dependências: apenas a stdlib (``urllib``, ``html.parser``,
 ``ipaddress``, ``socket``).
+
+Os helpers :func:`search_results`, :func:`format_search_results` e
+:func:`fetch_page` expõem a mesma funcionalidade em forma estruturada
+(sem os prefixos de status das tools), para consumo interno — o subgrafo
+de deep research os usa para registrar achados.
 """
 
 from __future__ import annotations
@@ -183,6 +188,84 @@ class _DDGParser(HTMLParser):
             self._buf += data
 
 
+def search_results(query: str, max_results: int = 5) -> tuple[list[dict[str, str]], str | None]:
+    """Busca no DuckDuckGo HTML; devolve ``(resultados, mensagem_erro)``.
+
+    ``resultados`` é uma lista de ``{title, url, snippet}`` (máximo de
+    ``max_results``, clampado em 1..10). Em falha de rede/parsing devolve
+    ``([], mensagem)``.
+    """
+    if not isinstance(max_results, int) or isinstance(max_results, bool):
+        max_results = 5
+    max_results = max(1, min(10, max_results))
+
+    url = SEARCH_URL.format(query=urllib.parse.quote_plus(query))
+    try:
+        with _http_open(url) as response:
+            charset = response.headers.get_content_charset() or "utf-8"
+            body = response.read(MAX_DOWNLOAD_BYTES).decode(charset, errors="replace")
+    except urllib.error.HTTPError as exc:
+        return [], f"Erro: HTTP {exc.code} na busca por '{query}'"
+    except urllib.error.URLError as exc:
+        return [], f"Erro: falha de rede na busca por '{query}': {exc.reason}"
+    except (OSError, TimeoutError) as exc:
+        return [], f"Erro: falha de rede na busca por '{query}': {exc}"
+
+    parser = _DDGParser()
+    try:
+        parser.feed(body)
+    except Exception:  # parsing defensivo: nunca derruba o chamador
+        parser.results = []
+    return parser.results[:max_results], None
+
+
+def format_search_results(query: str, results: list[dict[str, str]]) -> str:
+    """Formata resultados de busca no formato de saída da tool ``web_search``."""
+    if not results:
+        return f"[search: ok]\n(nenhum resultado para '{query}')"
+    lines = [
+        f"{index}. {item['title'] or '(sem título)'}\n   URL: {item['url']}"
+        + (f"\n   {item['snippet']}" if item["snippet"] else "")
+        for index, item in enumerate(results, start=1)
+    ]
+    header = f"[search: ok] {len(results)} resultado(s) para '{query}':"
+    return header + "\n\n" + "\n\n".join(lines)
+
+
+def fetch_page(url: str) -> tuple[str, str | None]:
+    """HTTP GET com extração de texto; devolve ``(texto, mensagem_erro)``.
+
+    Bloqueia URLs não públicas (SSRF) e conteúdos não textuais; o texto vem
+    sem truncamento (quem chama decide o corte).
+    """
+    try:
+        _assert_public_url(url)
+    except BlockedURL as exc:
+        return "", f"Erro: URL bloqueada: {exc}"
+
+    try:
+        with _http_open(url) as response:
+            content_type = (response.headers.get_content_type() or "").lower()
+            raw = response.read(MAX_DOWNLOAD_BYTES)
+            charset = response.headers.get_content_charset() or "utf-8"
+    except urllib.error.HTTPError as exc:
+        return "", f"Erro: HTTP {exc.code} ao buscar {url}"
+    except urllib.error.URLError as exc:
+        return "", f"Erro: falha de rede ao buscar {url}: {exc.reason}"
+    except (OSError, TimeoutError) as exc:
+        return "", f"Erro: falha de rede ao buscar {url}: {exc}"
+
+    if content_type not in _TEXTUAL_CONTENT_TYPES:
+        return "", f"Erro: conteúdo não textual ({content_type or 'desconhecido'}) em {url}"
+
+    body = raw.decode(charset, errors="replace")
+    if content_type in {"text/html", "application/xhtml+xml"}:
+        extractor = _TextExtractor()
+        extractor.feed(body)
+        return extractor.text(), None
+    return body.strip(), None
+
+
 @tool
 def web_fetch(url: str) -> str:
     """Busca o conteúdo textual de uma página web (somente leitura, HTTP GET).
@@ -195,34 +278,9 @@ def web_fetch(url: str) -> str:
     Args:
         url: URL http(s) completa da página.
     """
-    try:
-        _assert_public_url(url)
-    except BlockedURL as exc:
-        return f"Erro: URL bloqueada: {exc}"
-
-    try:
-        with _http_open(url) as response:
-            content_type = (response.headers.get_content_type() or "").lower()
-            raw = response.read(MAX_DOWNLOAD_BYTES)
-            charset = response.headers.get_content_charset() or "utf-8"
-    except urllib.error.HTTPError as exc:
-        return f"Erro: HTTP {exc.code} ao buscar {url}"
-    except urllib.error.URLError as exc:
-        return f"Erro: falha de rede ao buscar {url}: {exc.reason}"
-    except (OSError, TimeoutError) as exc:
-        return f"Erro: falha de rede ao buscar {url}: {exc}"
-
-    if content_type not in _TEXTUAL_CONTENT_TYPES:
-        return f"Erro: conteúdo não textual ({content_type or 'desconhecido'}) em {url}"
-
-    body = raw.decode(charset, errors="replace")
-    if content_type in {"text/html", "application/xhtml+xml"}:
-        extractor = _TextExtractor()
-        extractor.feed(body)
-        text = extractor.text()
-    else:
-        text = body.strip()
-
+    text, error = fetch_page(url)
+    if error:
+        return error
     if not text:
         return f"[fetch: ok]\n(nenhum texto extraído de {url})"
     max_chars = get_settings().web_fetch_max_chars
@@ -243,39 +301,10 @@ def web_search(query: str, max_results: int = 5) -> str:
         query: Termos de busca.
         max_results: Número de resultados a devolver (1 a 10; padrão 5).
     """
-    if not isinstance(max_results, int) or isinstance(max_results, bool):
-        max_results = 5
-    max_results = max(1, min(10, max_results))
-
-    url = SEARCH_URL.format(query=urllib.parse.quote_plus(query))
-    try:
-        with _http_open(url) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            body = response.read(MAX_DOWNLOAD_BYTES).decode(charset, errors="replace")
-    except urllib.error.HTTPError as exc:
-        return f"Erro: HTTP {exc.code} na busca por '{query}'"
-    except urllib.error.URLError as exc:
-        return f"Erro: falha de rede na busca por '{query}': {exc.reason}"
-    except (OSError, TimeoutError) as exc:
-        return f"Erro: falha de rede na busca por '{query}': {exc}"
-
-    parser = _DDGParser()
-    try:
-        parser.feed(body)
-    except Exception:  # parsing defensivo: nunca derruba o grafo
-        parser.results = []
-
-    results = parser.results[:max_results]
-    if not results:
-        return f"[search: ok]\n(nenhum resultado para '{query}')"
-
-    lines = [
-        f"{index}. {item['title'] or '(sem título)'}\n   URL: {item['url']}"
-        + (f"\n   {item['snippet']}" if item["snippet"] else "")
-        for index, item in enumerate(results, start=1)
-    ]
-    header = f"[search: ok] {len(results)} resultado(s) para '{query}':"
-    return header + "\n\n" + "\n\n".join(lines)
+    results, error = search_results(query, max_results)
+    if error:
+        return error
+    return format_search_results(query, results)
 
 
-__all__ = ["web_fetch", "web_search"]
+__all__ = ["web_fetch", "web_search", "search_results", "format_search_results", "fetch_page"]

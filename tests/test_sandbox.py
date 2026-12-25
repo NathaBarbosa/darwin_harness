@@ -83,7 +83,7 @@ def _flag(cmd: list[str], name: str) -> str:
 def test_tools_registry_complete() -> None:
     assert run_python in TOOLS
     names = {t.name for t in TOOLS}
-    assert names == {"calculator", "run_python", "run_terminal", "web_fetch", "web_search"}
+    assert names == {"calculator", "run_python", "run_terminal", "web_fetch", "web_search", "deep_research"}
 
 
 def test_run_python_requires_docker(monkeypatch: pytest.MonkeyPatch) -> None:

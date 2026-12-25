@@ -59,6 +59,9 @@ class Settings:
     # Web (tools web_fetch / web_search, somente leitura)
     web_fetch_max_chars: int
 
+    # Deep research (tool deep_research)
+    research_max_tool_calls: int
+
     # LangSmith
     langsmith_tracing: bool
     langsmith_endpoint: str
@@ -93,6 +96,7 @@ def get_settings() -> Settings:
             "TERMINAL_AUDIT_LOG", str(Path.home() / ".darwin" / "terminal_audit.log")
         ),
         web_fetch_max_chars=int(os.getenv("WEB_FETCH_MAX_CHARS", "30000")),
+        research_max_tool_calls=int(os.getenv("RESEARCH_MAX_TOOL_CALLS", "12")),
         langsmith_tracing=_env_bool("LANGSMITH_TRACING", False),
         langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
         langsmith_agent_id=os.getenv("LANGSMITH_AGENT_ID"),

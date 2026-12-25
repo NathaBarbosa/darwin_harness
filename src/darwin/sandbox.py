@@ -25,7 +25,6 @@ Configuracao via ambiente: ``SANDBOX_IMAGE``, ``SANDBOX_TIMEOUT``,
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 import tempfile
@@ -35,10 +34,10 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from .config import get_settings
+from .workspaces import resolve_thread_id, resolve_thread_workspace
 
 MAX_OUTPUT_CHARS = 20_000
 MIN_MEMORY_MB = 64
-_SAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 
 
 def _truncate(text: str) -> str:
@@ -54,49 +53,16 @@ def _image_exists(image: str) -> bool:
     return proc.returncode == 0
 
 
-def _sanitize_thread_id(thread_id: str | None) -> str | None:
-    """Nome de diretorio seguro para a thread; ``None`` => workspace efemero.
-
-    Alem do filtro de caracteres, rejeita resultados vazios, ``.``, ``..`` ou
-    iniciados por ``..`` (``..`` passaria pelo filtro, pois so contém pontos).
-    """
-    if not thread_id:
-        return None
-    name = _SAFE_NAME_CHARS.sub("_", str(thread_id))
-    if not name or name in {".", ".."} or name.startswith(".."):
-        return None
-    return name
-
-
-def _resolve_thread_id() -> str | None:
-    """Le o ``thread_id`` do contexto de execucao do LangGraph (ou ``None``).
-
-    Fora de um runnable context (chamada direta, testes) o LangGraph levanta
-    erro; qualquer falha cai para ``None`` e o workspace fica efemero.
-    """
-    try:
-        from langgraph.config import get_config
-
-        config = get_config() or {}
-        return (config.get("configurable") or {}).get("thread_id")
-    except Exception:
-        return None
-
-
 def _resolve_workspace(settings, thread_id: str | None) -> tuple[Path, bool]:
     """Workspace por thread (persistente) ou tempdir (efemero).
 
-    Retorna ``(caminho, persistente)``. Falha ao criar o diretorio persistente
-    (permissao, disco) tambem cai no efemero.
+    Retorna ``(caminho, persistente)``. A resolução por thread (sanitização e
+    criação do diretório) vive em :mod:`darwin.workspaces`, compartilhada com
+    o deep research; falha ao criar cai no efemero.
     """
-    safe = _sanitize_thread_id(thread_id)
-    if safe:
-        try:
-            workspace = Path(settings.sandbox_workspace_root).expanduser() / safe
-            workspace.mkdir(parents=True, exist_ok=True)
-            return workspace, True
-        except OSError:
-            pass
+    workspace = resolve_thread_workspace(settings, thread_id)
+    if workspace is not None:
+        return workspace, True
     return Path(tempfile.mkdtemp(prefix="darwin_sandbox_ws_")), False
 
 
@@ -198,7 +164,7 @@ def run_python(code: str, timeout_s: int | None = None, memory_mb: int | None = 
     memory = f"{memory_mb}m" if memory_mb is not None else settings.sandbox_memory
 
     container_name = f"darwin-sandbox-{uuid.uuid4().hex[:12]}"
-    workspace, persistent = _resolve_workspace(settings, _resolve_thread_id())
+    workspace, persistent = _resolve_workspace(settings, resolve_thread_id())
     try:
         with tempfile.TemporaryDirectory(prefix="darwin_sandbox_") as code_tmp:
             code_dir = Path(code_tmp)
