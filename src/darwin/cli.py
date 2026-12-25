@@ -18,6 +18,22 @@ _REASONING_STYLE = "\033[2m"
 _RESET = "\033[0m"
 
 
+def configure_output_encoding() -> None:
+    """Garante UTF-8 na saida para nao crashar em consoles com code page limitado.
+
+    Em Windows, quando a saida e um pipe/arquivo (ou console cp1252),
+    caracteres como emoji na resposta do modelo causavam
+    ``UnicodeEncodeError`` no print do streaming. ``errors="replace"`` troca o
+    que nao for representavel em vez de matar o processo; streams sem
+    ``reconfigure`` (contextos embarcados) sao tolerados.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def build_run_config(thread_id: str, settings: Settings) -> dict[str, Any]:
     """Config da execucao: thread_id, nome do run, tags e metadados.
 
@@ -149,6 +165,7 @@ def print_graph() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_output_encoding()
     args = parse_args(argv)
     settings = get_settings()
     thread_id = args.thread_id or str(uuid.uuid4())

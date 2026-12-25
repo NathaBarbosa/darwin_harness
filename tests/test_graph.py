@@ -11,6 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from darwin import cli
 from darwin.cli import build_run_config, run_turn
 from darwin.config import Settings
 from darwin.graph import build_graph
@@ -117,3 +118,28 @@ def test_run_turn_streams_and_returns_final_text(capsys) -> None:
     assert final_text == "17 * 23 = 391."
     assert "17 * 23 = 391." in captured
     assert "preciso calcular" in captured
+
+
+def test_configure_output_encoding_applies_utf8(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    class RecordingStream:
+        def reconfigure(self, **kwargs) -> None:
+            calls.append(kwargs)
+
+    monkeypatch.setattr(cli.sys, "stdout", RecordingStream())
+    monkeypatch.setattr(cli.sys, "stderr", RecordingStream())
+
+    cli.configure_output_encoding()
+
+    assert calls == [{"encoding": "utf-8", "errors": "replace"}] * 2
+
+
+def test_configure_output_encoding_tolerates_missing_reconfigure(monkeypatch) -> None:
+    class PlainStream:
+        """Stream sem `reconfigure` (ex.: contexto embarcado): nao pode lancar."""
+
+    monkeypatch.setattr(cli.sys, "stdout", PlainStream())
+    monkeypatch.setattr(cli.sys, "stderr", PlainStream())
+
+    cli.configure_output_encoding()  # deve apenas ignorar
