@@ -28,11 +28,11 @@ def build_run_config(thread_id: str, settings: Settings) -> dict[str, Any]:
     """
     return {
         "configurable": {"thread_id": thread_id},
-        "run_name": "hardness_agent",
-        "tags": ["hardness-agent", settings.langsmith_agent_environment],
+        "run_name": "darwin",
+        "tags": ["darwin", settings.langsmith_agent_environment],
         "metadata": {
             "thread_id": thread_id,
-            "app": "hardness-agent",
+            "app": "darwin",
             "model": settings.model_name,
             "environment": settings.langsmith_agent_environment,
         },

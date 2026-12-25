@@ -10,8 +10,8 @@ import subprocess
 
 import pytest
 
-from hardness_agent import sandbox
-from hardness_agent.tools import TOOLS, run_python
+from darwin import sandbox
+from darwin.tools import TOOLS, run_python
 
 
 def test_run_python_is_registered() -> None:

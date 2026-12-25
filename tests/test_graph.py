@@ -11,9 +11,9 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from hardness_agent.cli import build_run_config, run_turn
-from hardness_agent.config import Settings
-from hardness_agent.graph import build_graph
+from darwin.cli import build_run_config, run_turn
+from darwin.config import Settings
+from darwin.graph import build_graph
 
 
 class ScriptedChatModel(BaseChatModel):

@@ -1,8 +1,8 @@
-# hardness-agent
+# Darwin
 
-Agente **ReAct** implementado com **LangGraph explícito** (`StateGraph` + `ToolNode`), usando o modelo **Qwen 4** via **NVIDIA** (`langchain-nvidia-ai-endpoints` / `ChatNVIDIA`) e tracing no **LangSmith**.
+Copiloto pessoal implementado como agente **ReAct** com **LangGraph explícito** (`StateGraph` + `ToolNode`), usando o modelo **Qwen 4** via **NVIDIA** (`langchain-nvidia-ai-endpoints` / `ChatNVIDIA`) e tracing no **LangSmith**.
 
-> O domínio do agente ainda será definido; esta base já traz o ciclo ReAct completo, streaming com `reasoning_content` e tracing configurado.
+> O domínio (copiloto pessoal) ainda será detalhado; esta base já traz o ciclo ReAct completo, streaming com `reasoning_content` e tracing configurado.
 
 ## Estrutura
 
@@ -10,7 +10,7 @@ Agente **ReAct** implementado com **LangGraph explícito** (`StateGraph` + `Tool
 hardness_0.1/
 ├── .env.example                  # modelo de variáveis de ambiente
 ├── pyproject.toml                # projeto uv (dependências)
-├── src/hardness_agent/
+├── src/darwin/
 │   ├── config.py                 # Settings lidas do ambiente / .env
 │   ├── llm.py                    # build_llm() -> ChatNVIDIA (Qwen 4)
 │   ├── state.py                  # AgentState (messages com add_messages)
@@ -67,16 +67,16 @@ Variáveis principais (`.env`):
 
 ```powershell
 # modo interativo (thread nova a cada execução)
-uv run hardness-agent
+uv run darwin
 
 # continuar uma conversa específica
-uv run hardness-agent --thread-id minha-thread
+uv run darwin --thread-id minha-thread
 
 # pergunta única
-uv run hardness-agent --query "Quanto é 17 * 23?"
+uv run darwin --query "Quanto é 17 * 23?"
 
 # sem imprimir o raciocínio (reasoning_content)
-uv run hardness-agent --no-reasoning
+uv run darwin --no-reasoning
 ```
 
 O CLI imprime o `reasoning_content` em tom esmaecido (quando `enable_thinking=true`) e a resposta em seguida, ambos em streaming.
@@ -85,14 +85,14 @@ O CLI imprime o `reasoning_content` em tom esmaecido (quando `enable_thinking=tr
 
 O tracing do LangGraph/LangChain é automático assim que `LANGSMITH_TRACING=true` e as chaves estão no ambiente. Cada execução:
 
-- usa `run_name="hardness_agent"` no run raiz;
+- usa `run_name="darwin"` no run raiz;
 - envia `metadata.thread_id` (mesmo valor do `thread_id` do checkpointer) em todos os runs;
-- envia `tags` (`hardness-agent`, ambiente) e metadados estáveis (`app`, `model`, `environment`);
+- envia `tags` (`darwin`, ambiente) e metadados estáveis (`app`, `model`, `environment`);
 - encerra com `wait_for_all_tracers()` + `Client().flush()` para não perder os últimos traces ao sair.
 
 ## Sandbox (run_python)
 
-A tool `run_python` (`src/hardness_agent/sandbox.py`) executa código Python arbitrário gerado pelo agente em um **container Docker isolado**:
+A tool `run_python` (`src/darwin/sandbox.py`) executa código Python arbitrário gerado pelo agente em um **container Docker isolado**:
 
 | Restrição | Flag |
 | --- | --- |
@@ -124,6 +124,6 @@ Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chama
 
 ## Próximos passos
 
-1. Definir o domínio do agente e substituir/adicionar ferramentas em `src/hardness_agent/tools.py` (basta incluir em `TOOLS`).
+1. Detalhar o escopo do copiloto pessoal e substituir/adicionar ferramentas em `src/darwin/tools.py` (basta incluir em `TOOLS`).
 2. Ajustar o prompt de sistema em `config.py` (`DEFAULT_SYSTEM_PROMPT` ou `SYSTEM_PROMPT` no `.env`).
 3. Se necessário, trocar o `InMemorySaver` por um checkpointer persistente (ex.: SQLite/Postgres).

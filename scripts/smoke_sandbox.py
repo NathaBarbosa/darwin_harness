@@ -1,6 +1,6 @@
 """Smoke test manual do sandbox (fora do pytest, exige Docker)."""
 
-from hardness_agent.sandbox import run_python
+from darwin.sandbox import run_python
 
 NETWORK_CODE = (
     "import urllib.request\n"

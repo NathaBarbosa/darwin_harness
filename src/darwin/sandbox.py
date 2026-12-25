@@ -70,7 +70,7 @@ def run_python(code: str) -> str:
     if not shutil.which("docker"):
         return "Erro: Docker nao encontrado no PATH. Instale e inicie o Docker Desktop."
 
-    with tempfile.TemporaryDirectory(prefix="hardness_sandbox_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="darwin_sandbox_") as tmp:
         workdir = Path(tmp)
         code_path = workdir / "main.py"
         code_path.write_text(code, encoding="utf-8")
