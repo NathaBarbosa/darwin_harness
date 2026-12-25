@@ -1,0 +1,209 @@
+"""Interface de linha de comando (terminal) para conversar com o agente."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import uuid
+from typing import Any
+
+from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.tracers.langchain import wait_for_all_tracers
+from langsmith import Client
+
+from .config import Settings, get_settings
+from .graph import build_graph
+
+_REASONING_STYLE = "\033[2m"
+_RESET = "\033[0m"
+
+
+def build_run_config(thread_id: str, settings: Settings) -> dict[str, Any]:
+    """Config da execucao: thread_id, nome do run, tags e metadados.
+
+    - ``thread_id`` mantem o historico da conversa no checkpointer e e copiado
+      para os metadados para que todos os runs da thread sejam agrupaveis no
+      LangSmith;
+    - ``metadata``/``tags`` estaveis facilitam filtros e alertas no LangSmith.
+    """
+    return {
+        "configurable": {"thread_id": thread_id},
+        "run_name": "hardness_agent",
+        "tags": ["hardness-agent", settings.langsmith_agent_environment],
+        "metadata": {
+            "thread_id": thread_id,
+            "app": "hardness-agent",
+            "model": settings.model_name,
+            "environment": settings.langsmith_agent_environment,
+        },
+    }
+
+
+def extract_text(message: BaseMessage) -> str:
+    """Extrai o texto plano de uma mensagem do assistente."""
+    text = getattr(message, "text", None)
+    if isinstance(text, str) and text:
+        return text
+    content = message.content
+    if isinstance(content, str):
+        return content
+    return str(content)
+
+
+def flush_tracing() -> None:
+    """Garante que os traces pendentes sejam enviados antes de sair."""
+    try:
+        wait_for_all_tracers()
+    except Exception:
+        pass
+    try:
+        Client().flush()
+    except Exception:
+        pass
+
+
+def run_turn(graph, text: str, config: dict[str, Any], *, show_reasoning: bool = True) -> str:
+    """Executa um turno e imprime a resposta em streaming.
+
+    Usa ``stream_mode="messages"`` do LangGraph: cada chunk gerado pelo no
+    ``agent`` e impresso na hora. O ``reasoning_content`` (habilitado por
+    ``enable_thinking``) aparece em tom esmaecido; o restante e a resposta.
+
+    Retorna o texto final do assistente (ultima mensagem do estado).
+    """
+    reasoning_open = False
+    content_started = False
+
+    for chunk, metadata in graph.stream(
+        {"messages": [HumanMessage(content=text)]},
+        config=config,
+        stream_mode="messages",
+    ):
+        if metadata.get("langgraph_node") != "agent":
+            continue
+
+        reasoning = (getattr(chunk, "additional_kwargs", None) or {}).get("reasoning_content")
+        if reasoning and show_reasoning:
+            if content_started:
+                print()
+                content_started = False
+            print(_REASONING_STYLE + reasoning + _RESET, end="", flush=True)
+            reasoning_open = True
+
+        chunk_text = getattr(chunk, "text", None)
+        if not isinstance(chunk_text, str):
+            content = getattr(chunk, "content", "")
+            chunk_text = content if isinstance(content, str) else ""
+        if chunk_text:
+            if reasoning_open:
+                print()  # separa o raciocinio da resposta visivel
+                reasoning_open = False
+            print(chunk_text, end="", flush=True)
+            content_started = True
+
+    if reasoning_open or content_started:
+        print()
+
+    state = graph.get_state(config)
+    messages = state.values.get("messages", [])
+    return extract_text(messages[-1]) if messages else ""
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Agente ReAct LangGraph (NVIDIA + LangSmith)")
+    parser.add_argument(
+        "--thread-id",
+        default=None,
+        help="ID da thread/conversa (padrao: gera um novo UUID).",
+    )
+    parser.add_argument(
+        "--query",
+        default=None,
+        help="Faz uma unica pergunta e encerra (modo nao interativo).",
+    )
+    parser.add_argument(
+        "--no-reasoning",
+        action="store_true",
+        help="Nao imprime o raciocinio (reasoning_content) do modelo.",
+    )
+    parser.add_argument(
+        "--graph",
+        action="store_true",
+        help="Imprime o grafo (Mermaid e ASCII) e encerra, sem chamar o modelo.",
+    )
+    return parser.parse_args(argv)
+
+
+def print_graph() -> int:
+    """Imprime o grafo em Mermaid (para renderizar) e ASCII (para o terminal)."""
+    graph = build_graph(settings=get_settings())
+    mermaid = graph.get_graph().draw_mermaid()
+    print("--- MERMAID (cole em https://mermaid.live) ---")
+    print(mermaid)
+    print("--- ASCII ---")
+    try:
+        print(graph.get_graph().draw_ascii())
+    except ImportError:
+        print("(instale 'grandalf' para o diagrama ASCII)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    settings = get_settings()
+    thread_id = args.thread_id or str(uuid.uuid4())
+
+    if args.graph:
+        try:
+            return print_graph()
+        except RuntimeError as exc:
+            print(f"Erro: {exc}", file=sys.stderr)
+            return 1
+
+    try:
+        graph = build_graph(settings=settings)
+    except RuntimeError as exc:
+        print(f"Erro: {exc}", file=sys.stderr)
+        return 1
+
+    config = build_run_config(thread_id, settings)
+    show_reasoning = not args.no_reasoning
+
+    if settings.langsmith_tracing:
+        print(
+            "LangSmith: tracing ATIVO | "
+            f"endpoint={settings.langsmith_endpoint} | "
+            f"agent_id={settings.langsmith_agent_id} | "
+            f"environment={settings.langsmith_agent_environment}"
+        )
+    else:
+        print("LangSmith: tracing DESATIVADO (defina LANGSMITH_TRACING=true no .env)")
+    print(f"Modelo: {settings.model_name} | thinking: {settings.enable_thinking} | thread_id: {thread_id}")
+
+    try:
+        if args.query is not None:
+            print(f"voce> {args.query}")
+            print("agente> ", end="", flush=True)
+            run_turn(graph, args.query, config, show_reasoning=show_reasoning)
+            return 0
+
+        print("Digite sua mensagem ('/sair' para encerrar).")
+        while True:
+            try:
+                text = input("voce> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not text:
+                continue
+            if text.lower() in {"/sair", "/exit", "/quit"}:
+                break
+            print("agente> ", end="", flush=True)
+            run_turn(graph, text, config, show_reasoning=show_reasoning)
+    finally:
+        flush_tracing()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
