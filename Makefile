@@ -6,7 +6,7 @@ UV := uv
 PY := $(UV) run python
 
 .DEFAULT_GOAL := help
-.PHONY: help setup deps agent ask test smoke image graph validate audit clean
+.PHONY: help setup deps agent ask test smoke image graph studio validate audit clean
 
 help: ## Lista os alvos
 	@echo Alvos do Darwin:
@@ -17,6 +17,7 @@ help: ## Lista os alvos
 	@echo   make smoke     - smoke ao vivo da sandbox (exige Docker)
 	@echo   make image     - constroi a imagem da sandbox
 	@echo   make graph     - imprime o grafo do agente
+	@echo   make studio    - LangGraph Studio (langgraph dev local)
 	@echo   make validate  - valida as specs OpenSpec
 	@echo   make audit     - mostra o log de auditoria do terminal
 	@echo   make clean     - remove caches (.pytest_cache, __pycache__)
@@ -44,6 +45,9 @@ image: ## Constroi a imagem da sandbox (darwin-sandbox)
 
 graph: ## Imprime o grafo (Mermaid/ASCII)
 	$(UV) run darwin --graph
+
+studio: ## LangGraph Studio (langgraph dev local)
+	$(UV) run langgraph dev
 
 validate: ## Valida as specs OpenSpec
 	npx -y @fission-ai/openspec@latest validate --all

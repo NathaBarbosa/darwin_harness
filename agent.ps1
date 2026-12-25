@@ -9,6 +9,7 @@ Uso:
   .\agent.ps1 smoke           smoke ao vivo da sandbox (exige Docker)
   .\agent.ps1 image           constroi a imagem da sandbox
   .\agent.ps1 graph           imprime o grafo do agente
+  .\agent.ps1 studio          LangGraph Studio (langgraph dev local)
   .\agent.ps1 deps            sincroniza dependencias (uv sync)
   .\agent.ps1 setup           deps + image (primeira vez)
   .\agent.ps1 validate        valida as specs OpenSpec
@@ -44,6 +45,7 @@ switch ($Command.ToLower()) {
     "smoke"    { uv run python scripts/smoke_sandbox.py }
     "image"    { uv run python scripts/build_sandbox_image.py }
     "graph"    { uv run darwin --graph }
+    "studio"   { uv run langgraph dev }
     "deps"     { uv sync }
     "setup"    { uv sync; uv run python scripts/build_sandbox_image.py }
     "validate" { npx -y "@fission-ai/openspec@latest" validate --all }
