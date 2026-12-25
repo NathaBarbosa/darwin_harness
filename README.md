@@ -92,27 +92,57 @@ O tracing do LangGraph/LangChain é automático assim que `LANGSMITH_TRACING=tru
 
 ## Sandbox (run_python)
 
-A tool `run_python` (`src/darwin/sandbox.py`) executa código Python arbitrário gerado pelo agente em um **container Docker isolado**:
+A tool `run_python` (`src/darwin/sandbox.py`) executa código Python arbitrário gerado pelo agente em um **container Docker isolado e endurecido**, com **numpy** e **pandas** disponíveis.
 
-| Restrição | Flag |
+### Imagem (build único por máquina)
+
+A imagem padrão é `darwin-sandbox:0.1.0`, definida em `docker/sandbox.Dockerfile`. Construa uma vez:
+
+```powershell
+uv run python scripts/build_sandbox_image.py
+```
+
+Sem a imagem, a tool devolve erro com esse comando em vez de executar o código. `SANDBOX_IMAGE` permite usar outra imagem (ex.: `python:3.13-slim`, sem numpy/pandas).
+
+### Restrições do container
+
+| Restrição | Implementação |
 | --- | --- |
 | Sem rede | `--network none` |
-| Filesystem raiz imutável | `--read-only` + `--tmpfs /tmp` |
+| Filesystem raiz imutável | `--read-only` + tmpfs `/tmp` com limite de tamanho |
 | Limites de recursos | `--memory 512m --cpus 1 --pids-limit 256` |
+| Usuário não-root | `USER sandbox` (uid 1000) na imagem |
+| Escalada de privilégios | `--security-opt no-new-privileges=true` + `--cap-drop ALL` |
 | Tempo máximo | `SANDBOX_TIMEOUT` (padrão 30s; ao exceder, `docker kill` encerra o container) |
-| Workspace efêmero | diretório temporário montado em `/workspace:ro` |
+| Código imutável | script montado em `/code:ro`, executado a partir de `/workspace` |
 
-Requisitos: Docker em execução (`docker info` deve responder). Ajuste via `.env`:
+### Workspace persistente por conversa
+
+Quando a conversa possui `thread_id` (CLI/grafo), arquivos gravados em `/workspace` **persistem entre chamadas da mesma conversa** em `SANDBOX_WORKSPACE_ROOT/<thread_id>` (padrão `~/.darwin/workspaces/`), com isolamento entre threads. Chamadas sem contexto de thread (uso direto, testes) usam workspace efêmero, descartado ao fim.
+
+> A limpeza é manual: apague `~/.darwin/workspaces/` quando quiser (o agente recria os diretórios sob demanda). Em Linux nativo o uid 1000 do container pode exigir ajuste de propriedade (`chown`) do diretório; no Docker Desktop (Windows/macOS) funciona sem ajuste.
+
+### Parâmetros por chamada
+
+O modelo pode pedir opcionalmente `timeout_s` (segundos, teto `SANDBOX_MAX_TIMEOUT`, padrão 120) e `memory_mb` (megabytes, teto `SANDBOX_MAX_MEMORY_MB`, padrão 2048). Valores fora da faixa devolvem erro sem executar o código.
+
+### Configuração (`.env`)
+
+Requisito: Docker em execução (`docker info` deve responder).
 
 ```ini
-SANDBOX_IMAGE=python:3.13-slim
+SANDBOX_IMAGE=darwin-sandbox:0.1.0
 SANDBOX_TIMEOUT=30
 SANDBOX_MEMORY=512m
 SANDBOX_CPUS=1
 SANDBOX_PIDS_LIMIT=256
+#SANDBOX_WORKSPACE_ROOT=
+SANDBOX_MAX_TIMEOUT=120
+SANDBOX_MAX_MEMORY_MB=2048
+SANDBOX_TMPFS_SIZE=64m
 ```
 
-Na primeira execução a imagem `python:3.13-slim` é baixada (o pull é feito pelo daemon, então funciona mesmo com `--network none` no container).
+Validação ao vivo de todos os cenários acima: `uv run python scripts/smoke_sandbox.py` (sai com código 1 se algum check falhar).
 
 ## Testes
 

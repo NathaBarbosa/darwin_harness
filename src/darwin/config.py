@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -46,6 +47,10 @@ class Settings:
     sandbox_memory: str
     sandbox_cpus: float
     sandbox_pids_limit: int
+    sandbox_workspace_root: str
+    sandbox_max_timeout: int
+    sandbox_max_memory_mb: int
+    sandbox_tmpfs_size: str
 
     # LangSmith
     langsmith_tracing: bool
@@ -65,11 +70,17 @@ def get_settings() -> Settings:
         model_max_completion_tokens=int(os.getenv("MODEL_MAX_COMPLETION_TOKENS", "1024")),
         enable_thinking=_env_bool("MODEL_ENABLE_THINKING", True),
         system_prompt=os.getenv("SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
-        sandbox_image=os.getenv("SANDBOX_IMAGE", "python:3.13-slim"),
+        sandbox_image=os.getenv("SANDBOX_IMAGE", "darwin-sandbox:0.1.0"),
         sandbox_timeout=int(os.getenv("SANDBOX_TIMEOUT", "30")),
         sandbox_memory=os.getenv("SANDBOX_MEMORY", "512m"),
         sandbox_cpus=float(os.getenv("SANDBOX_CPUS", "1")),
         sandbox_pids_limit=int(os.getenv("SANDBOX_PIDS_LIMIT", "256")),
+        sandbox_workspace_root=os.getenv(
+            "SANDBOX_WORKSPACE_ROOT", str(Path.home() / ".darwin" / "workspaces")
+        ),
+        sandbox_max_timeout=int(os.getenv("SANDBOX_MAX_TIMEOUT", "120")),
+        sandbox_max_memory_mb=int(os.getenv("SANDBOX_MAX_MEMORY_MB", "2048")),
+        sandbox_tmpfs_size=os.getenv("SANDBOX_TMPFS_SIZE", "64m"),
         langsmith_tracing=_env_bool("LANGSMITH_TRACING", False),
         langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
         langsmith_agent_id=os.getenv("LANGSMITH_AGENT_ID"),
