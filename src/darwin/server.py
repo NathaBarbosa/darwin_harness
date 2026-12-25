@@ -3,8 +3,9 @@
 Expõe o mesmo grafo ReAct do CLI:
 
 - ``POST /api/threads`` / ``GET /api/threads`` / ``GET /api/threads/{id}/messages``;
-- ``POST /api/threads/{id}/messages`` — chat com **streaming SSE**
-  (eventos ``token``, ``reasoning``, ``tool``, ``approval``, ``done``, ``error``);
+- ``POST /api/threads/{id}/messages`` - chat com **streaming SSE**
+  (eventos ``token``, ``reasoning``, ``tool``, ``subtask``, ``step``,
+  ``approval``, ``done``, ``error``);
 - ``POST /api/threads/{id}/approval`` — retomada de turno HITL
   (``Command(resume=...)``), 409 quando não há interrupt pendente;
 - ``/`` — frontend buildado (``web/dist``) quando existir.
@@ -136,7 +137,7 @@ class TraceStore:
 
 
 def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tuple[str, dict]]") -> None:
-    """Consome o grafo em multi-modo (``messages`` + ``updates``) na fila.
+    """Consome o grafo em multi-modo (``messages`` + ``updates`` + ``custom``) na fila.
 
     Roda em thread de fundo:
 
@@ -145,13 +146,17 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
     - ``updates``: deltas de superpasso → ``step`` (complete), ``tool`` start
       (com preview dos argumentos) e ``tool`` end (com preview do resultado,
       casado por ``tool_call_id``);
+    - ``custom``: eventos ``subtask`` do orquestrador (``type=subtask``) são
+      reenviados sem a chave ``type``; outros eventos custom são ignorados;
     - exceções viram evento ``error`` (o stream encerra limpo, sem traceback
       nu); falhas de captura de metadados nunca derrubam o stream.
     """
     current_node: str | None = None
     call_names: dict[str, str] = {}  # tool_call_id -> name (casa start/end)
     try:
-        for mode, chunk in graph.stream(payload, config=config, stream_mode=["messages", "updates"]):
+        for mode, chunk in graph.stream(
+            payload, config=config, stream_mode=["messages", "updates", "custom"]
+        ):
             if mode == "messages":
                 message, metadata = chunk
                 node = metadata.get("langgraph_node")
@@ -212,6 +217,10 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
                                     },
                                 )
                             )
+            elif mode == "custom":
+                if isinstance(chunk, dict) and chunk.get("type") == "subtask":
+                    subtask_data = {k: v for k, v in chunk.items() if k != "type"}
+                    out.put(("subtask", subtask_data))
     except Exception as exc:  # falha de modelo/infra: error event, stream limpo
         out.put(("error", {"message": f"{type(exc).__name__}: {exc}"}))
     finally:
@@ -238,7 +247,7 @@ async def _event_stream(
     worker.start()
 
     def _record(event: str, data: dict) -> None:
-        if trace is not None and thread_id is not None and event in {"step", "tool", "approval"}:
+        if trace is not None and thread_id is not None and event in {"step", "tool", "approval", "subtask"}:
             trace.record(thread_id, event, data)
 
     saw_error = False

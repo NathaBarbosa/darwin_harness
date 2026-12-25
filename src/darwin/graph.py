@@ -3,8 +3,9 @@
 Estrutura:
 
     START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
-              \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
-                       \\--(não tem)--------------------------> END
+              \\--(tarefa composta?)--> orchestrator_run -> END
+               \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                        \\--(não tem)--------------------------> END
 
 - no ``router``: classifica a última mensagem human
   (:func:`~darwin.router.decide_route`) e grava a rota no estado (canal
@@ -16,6 +17,9 @@ Estrutura:
   (``ToolNode``) e devolve as mensagens de observação;
 - ``deep_research_run``: subgrafo de pesquisa roteado (registro
   ``SUBGRAPH_REGISTRY``) — responde o turno com o relatório;
+- ``orchestrator_run``: subgrafo orquestrador (registro
+  ``SUBGRAPH_REGISTRY``) — planeja, despacha subtarefas em paralelo e
+  responde o turno com a síntese;
 - a aresta condicional do ``agent`` usa ``tools_condition``: se a última
   mensagem do agente contém ``tool_calls`` vai para ``tools``; caso
   contrário, ``END``.
@@ -36,6 +40,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from .config import Settings, get_settings
 from .llm import build_llm
+from .orchestrator import build_orchestrator_node
 from .research import build_research_node
 from .router import AGENT_ROUTE, decide_route
 from .state import AgentState
@@ -45,6 +50,7 @@ from .tools import TOOLS
 # -> fábrica do nó. Novos subgrafos plugam aqui sem alterar o roteamento.
 SUBGRAPH_REGISTRY: dict[str, Callable[..., Any]] = {
     "deep_research": build_research_node,
+    "orchestrator": build_orchestrator_node,
 }
 
 

@@ -10,7 +10,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from darwin.router import AGENT_ROUTE, RESEARCH_ROUTE, decide_route
+from darwin.router import AGENT_ROUTE, ORCHESTRATOR_ROUTE, RESEARCH_ROUTE, decide_route
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -75,6 +75,41 @@ def test_model_failure_falls_back_to_agent() -> None:
 
 def test_keyword_without_model_goes_to_agent() -> None:
     assert decide_route("pesquise a fundo sobre X com fontes", None) == AGENT_ROUTE
+
+
+def test_orchestration_keyword_classifies_to_orchestrator() -> None:
+    model = ScriptedChatModel(responses=[AIMessage(content="orchestrate")])
+    route = decide_route("compare os dados de vendas e me diga qual cresceu mais", model)
+    assert route == ORCHESTRATOR_ROUTE
+    assert model.calls == 1
+
+
+def test_research_keyword_can_still_route_to_orchestrator_verdict() -> None:
+    """Keyword de pesquisa não impede o classificador de escolher orquestração."""
+    model = ScriptedChatModel(responses=[AIMessage(content="orchestrate")])
+    route = decide_route("pesquise X e compare com os arquivos do projeto", model)
+    assert route == ORCHESTRATOR_ROUTE
+    assert model.calls == 1
+
+
+def test_orchestration_keyword_can_classify_as_chat() -> None:
+    model = ScriptedChatModel(responses=[AIMessage(content="chat")])
+    route = decide_route("compare dois números e me diga a diferença", model)
+    assert route == AGENT_ROUTE
+    assert model.calls == 1
+
+
+def test_orchestration_verdict_without_keyword_not_called() -> None:
+    """Sem keyword de orquestração o gate continua sem custo de LLM."""
+    model = ScriptedChatModel(responses=[])
+    assert decide_route("organize minha agenda da semana", model) == AGENT_ROUTE
+    assert model.calls == 0
+
+
+def test_english_orchestrate_keyword_seen_by_gate() -> None:
+    model = ScriptedChatModel(responses=[AIMessage(content="orchestrate")])
+    assert decide_route("orchestrate a workflow with multiple agents", model) == ORCHESTRATOR_ROUTE
+    assert model.calls == 1
 
 
 def test_classification_called_without_max_tokens() -> None:

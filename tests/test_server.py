@@ -390,6 +390,7 @@ def test_graph_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
 
     node_ids = {n["id"] for n in data["nodes"]}
     assert {"agent", "tools", "__start__", "__end__"} <= node_ids
+    assert "orchestrator_run" in node_ids
     assert all({"id", "name"} <= set(n) for n in data["nodes"])
     assert any(e["conditional"] for e in data["edges"])  # condicional do ReAct
     assert all({"source", "target", "conditional"} <= set(e) for e in data["edges"])
@@ -503,3 +504,73 @@ def test_step_event_carries_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         s["type"] == "step" and s.get("node") == "router" and s.get("route") == "agent"
         for s in trace
     )
+
+
+# --------------------------------------------------------------------------
+# Orquestração: eventos subtask no SSE e no trace (orquestrador-supervisor)
+# --------------------------------------------------------------------------
+
+
+def test_subtask_events_stream_and_trace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    plan = json.dumps(
+        {
+            "subtasks": [
+                {
+                    "id": "t1",
+                    "role": "pesquisador",
+                    "objective": "Pesquisar X",
+                    "depends_on": [],
+                }
+            ]
+        }
+    )
+    router_model = ScriptedChatModel(responses=[AIMessage(content="orchestrate")])
+    research_model = ScriptedChatModel(
+        responses=[
+            AIMessage(content=plan),
+            AIMessage(content="Resumo do worker."),
+            AIMessage(content="# Relatorio\n\nResposta final [t1]."),
+        ]
+    )
+    graph = build_graph(
+        model=ScriptedChatModel(responses=[]),
+        tools=[],
+        settings=_settings(),
+        router_model=router_model,
+        research_model=research_model,
+    )
+    client = TestClient(create_app(graph=graph, web_dist=tmp_path / "dist"))
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/messages",
+        json={"message": "compare X e Y em etapas"},
+    )
+
+    subtasks = [d for e, d in events if e == "subtask"]
+    assert [(d["id"], d["status"]) for d in subtasks] == [
+        ("t1", "planned"),
+        ("t1", "start"),
+        ("t1", "complete"),
+    ]
+    assert all("type" not in d for d in subtasks)  # tipo vira o nome do evento SSE
+    assert subtasks[0]["role"] == "pesquisador"
+    assert subtasks[0]["objective"] == "Pesquisar X"
+    assert subtasks[0]["depends_on"] == []
+    assert subtasks[-1]["preview"] == "Resumo do worker."
+
+    # eventos legados preservados; tokens do worker não vazam para o chat
+    assert [e for e, _ in events if e == "token"] == []
+    assert events[-1][0] == "done"
+    assert "Resposta final [t1]" in events[-1][1]["text"]
+
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    subtask_steps = [s for s in trace if s["type"] == "subtask"]
+    assert [(s["id"], s["status"]) for s in subtask_steps] == [
+        ("t1", "planned"),
+        ("t1", "start"),
+        ("t1", "complete"),
+    ]
+    assert all("seq" in s and "ts" in s for s in subtask_steps)

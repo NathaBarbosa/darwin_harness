@@ -36,6 +36,12 @@ export interface TraceStep {
   input_preview?: string;
   output_preview?: string;
   payload?: ApprovalPayload;
+  // Passos `subtask` do orquestrador (aditivos)
+  id?: string;
+  role?: string;
+  objective?: string;
+  depends_on?: string[];
+  preview?: string;
 }
 
 /** Estrutura do grafo (GET /api/graph). */

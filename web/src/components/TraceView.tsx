@@ -9,11 +9,18 @@ function timeOf(ts?: string): string {
 }
 
 /** Tag mono por tipo de passo — cores de estado do tema OpenCode (dark). */
-function TypeTag({ label, tone }: { label: string; tone: "node" | "tool" | "approval" }) {
+function TypeTag({
+  label,
+  tone,
+}: {
+  label: string;
+  tone: "node" | "tool" | "approval" | "info";
+}) {
   const styles: Record<string, string> = {
     node: "bg-[var(--oc-layer-03)] text-[var(--oc-text-muted)]",
     tool: "bg-[#4b4025] text-[#f2cf76]", // warning dark (yellow-1200/500)
     approval: "bg-[#021945] text-[#7698fd]", // info dark (blue-1200/500)
+    info: "bg-[var(--oc-info-bg)] text-[var(--oc-info)]", // info dark (tema)
   };
   return (
     <span
@@ -61,6 +68,40 @@ function TraceEntry({ step }: { step: TraceStep }) {
           </span>
         </div>
         {preview ? <Preview title={starting ? "ver entrada" : "ver saída"} content={preview} /> : null}
+      </div>
+    );
+  }
+
+  if (step.type === "subtask") {
+    const statusLabel: Record<string, string> = {
+      planned: "planejou",
+      start: "iniciou",
+      complete: "concluiu",
+      error: "erro",
+    };
+    const status = step.status ?? "";
+    return (
+      <div className="rounded-[var(--oc-radius-panel)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--oc-text-base)]">
+          <TypeTag label={`subtask ${statusLabel[status] ?? status}`} tone="info" />
+          <span className="truncate font-mono text-xs font-medium">
+            [{step.id}] {step.role}
+          </span>
+          <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+            {time}
+          </span>
+        </div>
+        {step.objective ? (
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--oc-text-muted)]">
+            {step.objective}
+          </p>
+        ) : null}
+        {step.depends_on && step.depends_on.length > 0 ? (
+          <p className="mt-1 font-mono text-[10px] text-[var(--oc-text-faint)]">
+            depende de: {step.depends_on.join(", ")}
+          </p>
+        ) : null}
+        {step.preview ? <Preview title="ver preview" content={step.preview} /> : null}
       </div>
     );
   }

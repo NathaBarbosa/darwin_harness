@@ -21,6 +21,7 @@ hardness_0.1/
 │   ├── terminal.py               # run_terminal: terminal no host com aprovação humana
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
+│   ├── orchestrator.py           # orquestração multiagente: planner → supervisor (Send) → worker → síntese
 │   ├── router.py                 # roteamento automático de tarefas (gate + classificação)
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
@@ -33,6 +34,7 @@ hardness_0.1/
     ├── test_terminal.py          # testes do run_terminal (aprovação, timeout, auditoria)
     ├── test_webfetch.py          # testes das tools de web (urllib mockado)
     ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
+    ├── test_orchestrator.py      # testes do subgrafo orquestrador (plano, workers, síntese, eventos)
     ├── test_router.py            # testes do roteador automático (gate, classificação, fallback)
     ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
     └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
@@ -44,28 +46,30 @@ hardness_0.1/
 
 ```
 START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
-          \--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
-                   \--(não tem)-----------------------------> END
+          ├──(tarefa composta?)--> orchestrator_run -> END
+          └──(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                          \--(não tem)----------------------------> END
 ```
 
 - **`router`**: classifica a última mensagem do usuário (gate por keywords → LLM de uma palavra) e grava a rota no estado; sem keyword ou qualquer falha → `agent` (fallback seguro).
 - **`agent`**: invoca o `ChatNVIDIA` com as ferramentas vinculadas (`bind_tools`) e prompt de sistema.
 - **`tools`**: `ToolNode` executa as chamadas pedidas pelo modelo e devolve as observações.
 - **`deep_research_run`**: subgrafo de pesquisa roteado pelo registro `SUBGRAPH_REGISTRY` — responde o turno com o relatório.
+- **`orchestrator_run`**: subgrafo orquestrador roteado pelo registro `SUBGRAPH_REGISTRY` — planeja subtarefas, executa workers em paralelo e responde o turno com a síntese.
 - **`tools_condition`**: decide a rota (ferramenta ou fim).
 - **Checkpointer**: `InMemorySaver`, histórico mantido por `thread_id`.
 
 ## Router
 
-O nó `router` na entrada do grafo roteia tarefas para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — hoje: `deep_research`):
+O nó `router` na entrada do grafo roteia tarefas para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — `deep_research` e `orchestrator`):
 
-- **Gate por keywords**: mensagem sem palavras-chave de pesquisa (`pesquis`, `investig`, `a fundo`, `fontes`, `relatório`, `research`, `report`…) vai direto ao agente ReAct — **zero chamadas LLM extras** (um "oi" não custa nada);
-- **Classificação**: com keyword, chamada LLM de uma palavra ("research"/"chat"); só pedido explícito de pesquisa aprofundada roteia para o subgrafo;
+- **Gate por keywords**: mensagem sem palavras-chave de pesquisa (`pesquis`, `investig`, `a fundo`, `fontes`, `relatório`, `research`, `report`…) nem de orquestração (`orquestr`, `multiagente`, `em etapas`, `divida`, `decomponha`, `workflow`, `compare`, `pesquise e`…) vai direto ao agente ReAct — **zero chamadas LLM extras** (um "oi" não custa nada);
+- **Classificação**: com keyword, chamada LLM de uma palavra (`research` / `orchestrate` / `chat`); pedido explícito de pesquisa aprofundada roteia para `deep_research`, tarefa composta que combina áreas/etapas roteia para `orchestrator`, o resto vai ao agente;
 - **Fallback seguro**: qualquer falha, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento);
 - **Observabilidade**: o evento `step` do trace/stream carrega a decisão (`route`); `GET /api/graph` mostra `router` + nós de subgrafo;
 - **Sem cap de tokens na classificação**: o Qwen4 é raciocinante — teto baixo de tokens é consumido pelo thinking e a resposta vem vazia (descoberto no e2e; o prompt de uma palavra já basta).
 
-Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente.
+Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente. A rota `orchestrator` está detalhada em [Orquestração multiagente](#orquestração-multiagente).
 
 ## Configuração
 
@@ -92,6 +96,9 @@ Variáveis principais (`.env`):
 | `LANGSMITH_ENDPOINT` | `https://aws.api.smith.langchain.com` |
 | `LANGSMITH_AGENT_ID` | `harnss` |
 | `LANGSMITH_AGENT_ENVIRONMENT` | `local` (ou `development`/`staging`/`production`) |
+| `ORCHESTRATOR_MAX_SUBTASKS` | máximo de subtarefas aceitas no plano (padrão `6`; acima disso → fallback `generalista`) |
+| `ORCHESTRATOR_MAX_PARALLEL` | subtarefas despachadas em paralelo por rodada (padrão `3`) |
+| `ORCHESTRATOR_MAX_TOOL_CALLS` | orçamento de chamadas de ferramenta por worker (padrão `6`) |
 
 > Em workspace do LangSmith baseado em agentes, **não** defina `LANGSMITH_PROJECT`/`LANGCHAIN_PROJECT` junto com `LANGSMITH_AGENT_ID` — o SDK rejeita a combinação.
 
@@ -209,6 +216,40 @@ A tool `deep_research(task)` faz **pesquisa agêntica** em um subgrafo: planeja 
 - Falhas web (CAPTCHA, timeouts) não derrubam o research: o relatório é gerado com o coletado e as limitações anotadas; se nada for coletado, devolve mensagem amigável.
 - Um research leva **minutos** (várias chamadas de LLM) e não imprime progresso no CLI.
 
+## Orquestração multiagente
+
+A rota `orchestrator` (`src/darwin/orchestrator.py`) atende tarefas compostas — pedidos que combinam áreas ou etapas e se beneficiam de subtarefas executadas por múltiplos agentes. Exemplo: *"compare o preço do plano X e do plano Y e calcule a diferença percentual em etapas"*. O `router` só roteia para cá com keyword de orquestração (`orquestr`, `multiagente`, `em etapas`, `divida`, `decomponha`, `workflow`, `compare`, `pesquise e`…) **e** classificação LLM `orchestrate`; o resto segue no agente ReAct.
+
+Topologia do subgrafo (`build_orchestrator_graph`):
+
+```
+START -> planner -> supervisor --(Send por subtarefa pronta)--> worker --┐
+                       ↑                                                │
+                       └────────────────────────────────────────────────┘
+                       └──(nada pronto)--> synthesize -> END
+```
+
+- **`planner`**: decompõe a tarefa em subtarefas (`id`, `role`, `objective`, `depends_on`) com validação estrita — JSON válido, ids `^[a-z0-9][a-z0-9_-]{0,15}$` únicos, papel existente, dependências existentes e sem ciclo, no máximo `ORCHESTRATOR_MAX_SUBTASKS` (6). Qualquer violação ou falha do modelo → fallback de uma única subtarefa `generalista` com a tarefa original.
+- **`supervisor`/despacho**: aresta condicional devolve `Send` para as subtarefas prontas (dependências já em estado terminal) até `ORCHESTRATOR_MAX_PARALLEL` (3) por rodada; workers independentes rodam em paralelo de verdade, e o resultado de cada dependência (inclusive erros) é passado como contexto aos dependentes.
+- **`worker`**: agente ReAct limitado às ferramentas do seu papel e a `ORCHESTRATOR_MAX_TOOL_CALLS` (6) chamadas. Nome fora da allowlist vira observação de erro (nunca executa); exceção de ferramenta vira observação; orçamento esgotado força um resumo final sem ferramentas; exceção do worker fica isolada como `status="error"` daquela subtarefa, sem derrubar o turno. Resumo truncado em 8000 chars.
+- **`synthesize`**: compõe a resposta final em Markdown citando as subtarefas usadas pelo id (`[t1]`) e inclui `## Limitações` quando houver erro ou subtarefa sem resultado. Se o modelo falhar ou responder vazio, gera um relatório determinístico com o que houver. Só essa `AIMessage` final entra no histórico da conversa.
+
+| Papel | Ferramentas permitidas | Foco |
+| --- | --- | --- |
+| `pesquisador` | `web_search`, `web_fetch` | pesquisa na web e achados com URLs |
+| `analista` | `calculator`, `run_python`, `read_file`, `list_dir`, `find_files`, `grep_files` | cálculos, Python em sandbox e leitura do projeto |
+| `generalista` | união das somente leitura acima | tarefa genérica e fallback do plano |
+
+**Segurança (HITL preservado)**: nenhum papel expõe ferramentas mutantes com aprovação (`run_terminal`, `write_file`, `edit_file`) — workers em paralelo nunca pausam em `interrupt`; mutações continuam exclusivas do agente ReAct com aprovação humana.
+
+**Observável**:
+
+- SSE `subtask` com `{id, role, objective, depends_on, status, preview}` e `status` em `planned` → `start` → `complete` | `error` (`preview` truncado em 500 chars); o trace da thread registra cada um como `{"type": "subtask", ...}`.
+- A UI atualiza a linha da subtarefa na timeline ao vivo (upsert por `id`) e mostra os passos `subtask` no painel **Execução** (papel, id, status, objetivo e preview expansível).
+- Tokens e passos internos dos workers não vazam para a conversa; o turno termina com um evento `done` contendo o relatório.
+
+**Fora de escopo nesta mudança**: ferramentas mutantes com aprovação dentro de workers paralelos (exigirá executor serial), checkpointer durável para orquestração, dossiê da orquestração em arquivo, UI dedicada de planejamento e streaming token a token dos workers.
+
 ## Tools de arquivos
 
 Seis tools nativas para arquivos no host (`src/darwin/files.py`), com escopo restrito à **raiz do projeto** e ao **workspace de conversas** (`FILE_TOOLS_ROOT` opcional; fora do escopo — inclusive `..` e symlinks — erro amigável sem operação):
@@ -240,19 +281,19 @@ Bind em `127.0.0.1` (porta `DARWIN_WEB_PORT`, padrão 8000), sem auth — uso lo
 | --- | --- |
 | `POST /api/threads` · `GET /api/threads` | criar / listar threads |
 | `GET /api/threads/{id}/messages` | histórico + `pending_approval` |
-| `GET /api/threads/{id}/trace` | trace da thread (passos de nós/tools/aprovações, log acotado) |
+| `GET /api/threads/{id}/trace` | trace da thread (passos de nós/tools/subtarefas/aprovações, log acotado) |
 | `GET /api/graph` | estrutura do grafo (nós/arestas, condicionais marcadas) |
-| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `step`, `approval`, `done`, `error`) |
+| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `subtask`, `step`, `approval`, `done`, `error`) |
 | `POST /api/threads/{id}/approval` | retomar turno HITL (`{"approved": bool}`); 409 sem pendência |
 | `/` | frontend buildado (`web/dist`, quando existir) |
 
 Aprovações HITL (terminal e escrita/edição de arquivos) abrem **modal com preview** na UI; ao recarregar a thread, pendências são reabertas via `pending_approval`.
 
-**Painéis** (abas): **Conversa** (chat com streaming), **Grafo** (visualização SVG própria do grafo do agente — arestas condicionais tracejadas, nó ativo destacado ao vivo) e **Execução** (linha do tempo de passos com previews expansíveis de argumentos/resultados das tools).
+**Painéis** (abas): **Conversa** (chat com streaming), **Grafo** (visualização SVG própria do grafo do agente — arestas condicionais tracejadas, nó ativo destacado ao vivo) e **Execução** (linha do tempo de passos com previews expansíveis de argumentos/resultados das tools e de subtarefas do orquestrador — papel, status, objetivo e preview expansível).
 
 A observabilidade é **autônoma**: grafo, eventos ao vivo e trace por thread saem do próprio Darwin — o LangSmith segue opcional (`LANGSMITH_TRACING`), não é mais necessário para ver o que o agente está fazendo.
 
-**Tema e layout — harness OpenCode Desktop**: a interface adota o design system do OpenCode Desktop (tema oficial "oc-2", extraído de `packages/desktop/apps/desktop/assets/theme.json` do repositório `anomalyco/opencode`): fundo carvão `#161616`, camadas `#242424`–`#5c5c5c`, acento **azul `#3b5cf6`** (texto `#a2bcff`), raios 10/6px e container de sessão de 744px. Tipografia empacotada localmente (sem CDN): **Inter** (UI) + **OpenMono** (ids, tools, previews) em `web/public/fonts/` com licenças. Estrutura tipo harness: **sidebar** de conversas (ativa destacada com barra de acento), **topbar** com switcher segmentado (Conversa/Grafo/Execução), **timeline de transcript** centralada — durante o turno, partes em ordem (raciocínio colapsável, tool rows com status/preview expansível, texto em streaming) — e **composer** fixo na base. Tudo em blocos únicos de variáveis CSS (`--oc-*` + semânticas HeroUI) em `web/src/index.css`, dark por `class="dark" data-theme="dark"` no `<html>` (trocar de tema = trocar o bloco). Acabamentos: scrollbar fina, seleção/foco com o acento, scroll contido por painel e `prefers-reduced-motion`.
+**Tema e layout — harness OpenCode Desktop**: a interface adota o design system do OpenCode Desktop (tema oficial "oc-2", extraído de `packages/desktop/apps/desktop/assets/theme.json` do repositório `anomalyco/opencode`): fundo carvão `#161616`, camadas `#242424`–`#5c5c5c`, acento **azul `#3b5cf6`** (texto `#a2bcff`), raios 10/6px e container de sessão de 744px. Tipografia empacotada localmente (sem CDN): **Inter** (UI) + **OpenMono** (ids, tools, previews) em `web/public/fonts/` com licenças. Estrutura tipo harness: **sidebar** de conversas (ativa destacada com barra de acento), **topbar** com switcher segmentado (Conversa/Grafo/Execução), **timeline de transcript** centralada — durante o turno, partes em ordem (raciocínio colapsável, tool rows com status/preview expansível, linhas de subtarefa do orquestrador com papel, dot de status e preview expansível, texto em streaming) — e **composer** fixo na base. Tudo em blocos únicos de variáveis CSS (`--oc-*` + semânticas HeroUI) em `web/src/index.css`, dark por `class="dark" data-theme="dark"` no `<html>` (trocar de tema = trocar o bloco). Acabamentos: scrollbar fina, seleção/foco com o acento, scroll contido por painel e `prefers-reduced-motion`.
 
 **Dev do frontend** (hot reload; requer `web` ativo em outro terminal):
 
@@ -286,7 +327,7 @@ docker compose down            # derruba (dados persistem no volume `darwin-data
 uv run pytest -q
 ```
 
-Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chamada de ferramenta → observação → resposta), a memória por `thread_id`, o streaming do CLI e a tool `run_python` (com Docker mockado).
+Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chamada de ferramenta → observação → resposta), a memória por `thread_id`, o streaming do CLI, a tool `run_python` (com Docker mockado) e o orquestrador multiagente (validação do plano, despacho paralelo com `Send` e dependências, allowlist/orçamento dos workers, síntese com fallback e eventos `subtask`).
 
 ## Próximos passos
 

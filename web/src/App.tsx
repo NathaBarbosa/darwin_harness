@@ -28,6 +28,15 @@ type LivePart =
       inputPreview: string;
       outputPreview: string;
     }
+  | {
+      kind: "subtask";
+      id: string;
+      role: string;
+      objective: string;
+      dependsOn: string[];
+      status: string;
+      preview: string;
+    }
   | { kind: "text"; content: string };
 
 type View = "chat" | "graph" | "trace";
@@ -41,6 +50,11 @@ const VIEW_LABELS: Record<View, string> = {
 function strField(data: Record<string, unknown>, key: string): string | undefined {
   const value = data[key];
   return typeof value === "string" ? value : undefined;
+}
+
+function strArrayField(data: Record<string, unknown>, key: string): string[] {
+  const value = data[key];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
 /** Texto completo das partes de texto ao vivo (vira a mensagem no `done`). */
@@ -126,6 +140,34 @@ export default function App() {
         inputPreview: previews.input ?? "",
         outputPreview: previews.output ?? "",
       });
+    }
+    setPartsBoth(next);
+  }
+
+  /** Eventos de subtarefa (planned/start/complete/error) atualizam a linha pelo id. */
+  function upsertSubtask(
+    id: string,
+    role: string,
+    objective: string,
+    dependsOn: string[],
+    status: string,
+    preview: string,
+  ) {
+    const cur = partsRef.current ?? [];
+    const idx = cur.findIndex((p) => p.kind === "subtask" && p.id === id);
+    const next = [...cur];
+    if (idx >= 0 && next[idx].kind === "subtask") {
+      const part = next[idx] as Extract<LivePart, { kind: "subtask" }>;
+      next[idx] = {
+        ...part,
+        role: role || part.role,
+        objective: objective || part.objective,
+        dependsOn: dependsOn.length > 0 ? dependsOn : part.dependsOn,
+        status,
+        preview: preview || part.preview,
+      };
+    } else {
+      next.push({ kind: "subtask", id, role, objective, dependsOn, status, preview });
     }
     setPartsBoth(next);
   }
@@ -237,6 +279,26 @@ export default function App() {
             node,
             status: strField(data, "status"),
           });
+        } else if (event === "subtask") {
+          const id = strField(data, "id") ?? "";
+          if (id) {
+            const role = strField(data, "role") ?? "";
+            const objective = strField(data, "objective") ?? "";
+            const dependsOn = strArrayField(data, "depends_on");
+            const status = strField(data, "status") ?? "";
+            const preview = strField(data, "preview") ?? "";
+            upsertSubtask(id, role, objective, dependsOn, status, preview);
+            appendTrace({
+              ts: new Date().toISOString(),
+              type: "subtask",
+              id,
+              role,
+              objective,
+              depends_on: dependsOn,
+              status,
+              preview,
+            });
+          }
         } else if (event === "approval") {
           finished = true;
           appendTrace({
@@ -574,6 +636,9 @@ function LiveParts({ parts }: { parts: LivePart[] }) {
         if (part.kind === "tool") {
           return <ToolRow key={i} part={part} />;
         }
+        if (part.kind === "subtask") {
+          return <SubtaskRow key={i} part={part} />;
+        }
         return (
           <div key={i}>
             <div className="mb-1 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
@@ -633,6 +698,75 @@ function ToolRow({ part }: { part: Extract<LivePart, { kind: "tool" }> }) {
         <pre className="mx-2 mb-2 max-h-56 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
           {preview}
         </pre>
+      )}
+    </div>
+  );
+}
+
+const SUBTASK_STATUS: Record<string, { label: string; dot: string }> = {
+  planned: { label: "planejada", dot: "bg-[var(--oc-text-faint)]" },
+  start: { label: "executando…", dot: "animate-pulse bg-[var(--oc-accent-text)]" },
+  complete: { label: "concluída", dot: "bg-[var(--oc-success)]" },
+  error: { label: "erro", dot: "bg-[var(--oc-danger)]" },
+};
+
+/** Linha de subtarefa do orquestrador: papel mono, dot de status, objetivo e preview. */
+function SubtaskRow({ part }: { part: Extract<LivePart, { kind: "subtask" }> }) {
+  const [open, setOpen] = useState(false);
+  const meta = SUBTASK_STATUS[part.status] ?? {
+    label: part.status || "subtarefa",
+    dot: "bg-[var(--oc-text-faint)]",
+  };
+  return (
+    <div className="rounded-[var(--oc-radius-row)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--oc-overlay-hover)]"
+      >
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10 10"
+          fill="none"
+          aria-hidden="true"
+          className={`shrink-0 text-[var(--oc-text-faint)] transition-transform ${open ? "rotate-90" : ""}`}
+        >
+          <path
+            d="M3.5 2l3 3-3 3"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span className={`size-1.5 shrink-0 rounded-full ${meta.dot}`} />
+        <span className="shrink-0 rounded-[var(--oc-radius-row)] bg-[var(--oc-layer-03)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--oc-text-muted)]">
+          {part.role || "agente"}
+        </span>
+        <span className="truncate font-mono text-xs text-[var(--oc-text-base)]">
+          [{part.id}] {part.objective}
+        </span>
+        <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+          {meta.label}
+        </span>
+      </button>
+      {open && (
+        <div className="mx-2 mb-2 space-y-2">
+          <p className="px-1 text-xs leading-relaxed text-[var(--oc-text-muted)]">
+            {part.objective}
+          </p>
+          {part.dependsOn.length > 0 && (
+            <p className="px-1 font-mono text-[10px] text-[var(--oc-text-faint)]">
+              depende de: {part.dependsOn.join(", ")}
+            </p>
+          )}
+          {part.preview && (
+            <pre className="max-h-56 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
+              {part.preview}
+            </pre>
+          )}
+        </div>
       )}
     </div>
   );
