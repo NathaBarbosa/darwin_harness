@@ -8,7 +8,7 @@ A visão original é "executar um **subgrafo de acordo com uma tarefa**". Hoje i
 
 - **Nova capability `task-router`**:
   - Nó `router` no grafo principal classifica a última mensagem do usuário (chamada LLM leve, resposta de uma palavra) e roteia: tarefa de pesquisa clara → subgrafo de deep research; qualquer outra coisa, incerteza ou falha de classificação → agente ReAct normal (**fallback seguro**);
-  - **Gate heurístico**: mensagens curtas/triviais sem palavras-chave de pesquisa pulam a classificação (zero chamada extra num "oi");
+  - **Gate heurístico por keywords**: mensagens sem palavras-chave de pesquisa pulam a classificação (zero chamada extra em texto comum, trivial ou longo);
   - **Registro extensível de subgrafos**: o grafo expõe cada subgrafo registrado como nó roteável; hoje `deep_research`, amanhã novos domínios plugam sem alterar o router;
   - Subgrafo roteado responde o turno (resultado como mensagem do assistente; no deep research, relatório salvo no workspace da thread — mesma regra da tool);
   - **Decisão observável**: o evento `step` do nó router carrega a decisão (route), visível no trace/execução.

@@ -19,6 +19,10 @@ Isolamento (D7): o subgrafo só tem tools read-only — nenhum
 ``interrupt``/aprovação — e o estado interno não vaza para a conversa do
 pai. O relatório volta inline truncado em ``MAX_OUTPUT_CHARS`` e é salvo
 completo no workspace da thread quando há ``thread_id`` no contexto (D4).
+
+O mesmo núcleo (:func:`run_research` + :func:`save_report`) serve à tool
+:func:`deep_research` e ao nó roteado pelo router (:func:`build_research_node`,
+mudança ``task-router``).
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 
@@ -228,6 +232,48 @@ def build_research_graph(model: Any = None, settings: Settings | None = None):
     return builder.compile()
 
 
+def run_research(task: str, settings: Settings | None = None, model: Any = None) -> dict:
+    """Invoca o subgrafo de pesquisa; devolve ``{"report": str, "web_ok": int}``.
+
+    Núcleo compartilhado entre a tool :func:`deep_research` e o nó gerado
+    por :func:`build_research_node` (tarefa roteada pelo router). Pode
+    lançar exceções de infraestrutura — quem chama trata (fallback seguro).
+    """
+    settings = settings or get_settings()
+    budget = max(1, settings.research_max_tool_calls)
+    graph = build_research_graph(model=model, settings=settings)
+    result = graph.invoke(
+        {
+            "task": task.strip(),
+            "messages": [],
+            "findings": [],
+            "tool_calls": 0,
+            "web_ok": 0,
+            "report": "",
+        },
+        config={"recursion_limit": 2 * budget + 6},
+    )
+    return {
+        "report": str(result.get("report") or "").strip(),
+        "web_ok": int(result.get("web_ok", 0)),
+    }
+
+
+def save_report(settings: Settings, report: str, task: str, thread_id: str | None) -> Path | None:
+    """Grava o relatório completo no workspace da thread; ``None`` se não couber."""
+    if not thread_id:
+        return None
+    workspace = resolve_thread_workspace(settings, thread_id)
+    if workspace is None:
+        return None
+    candidate = workspace / f"relatorio-{_report_slug(task)}-{uuid.uuid4().hex[:6]}.md"
+    try:
+        candidate.write_text(report, encoding="utf-8")
+        return candidate
+    except OSError:
+        return None
+
+
 @tool
 def deep_research(task: str) -> str:
     """Realiza pesquisa profunda sobre um tema e devolve relatório Markdown com fontes.
@@ -244,42 +290,20 @@ def deep_research(task: str) -> str:
     if not task or not task.strip():
         return "Erro: task vazia. Informe um tópico ou pergunta de pesquisa."
 
-    budget = max(1, settings.research_max_tool_calls)
-    thread_id = resolve_thread_id()
-    graph = build_research_graph(settings=settings)
     try:
-        result = graph.invoke(
-            {
-                "task": task.strip(),
-                "messages": [],
-                "findings": [],
-                "tool_calls": 0,
-                "web_ok": 0,
-                "report": "",
-            },
-            config={"recursion_limit": 2 * budget + 6},
-        )
+        outcome = run_research(task.strip(), settings=settings)
     except Exception as exc:  # falha de infraestrutura: nunca derruba o grafo (D8)
         return f"Erro: research falhou: {type(exc).__name__}: {exc}"
 
-    report = str(result.get("report") or "").strip()
-    if not report or result.get("web_ok", 0) == 0:
+    report = outcome["report"]
+    if not report or outcome["web_ok"] == 0:
         return (
             "Erro: research não produziu relatório (nenhuma fonte coletada com "
             "sucesso). Tente novamente mais tarde ou reformule a tarefa."
         )
 
     parts = ["[research: ok]"]
-    saved_path: Path | None = None
-    if thread_id:
-        workspace = resolve_thread_workspace(settings, thread_id)
-        if workspace is not None:
-            candidate = workspace / f"relatorio-{_report_slug(task)}-{uuid.uuid4().hex[:6]}.md"
-            try:
-                candidate.write_text(report, encoding="utf-8")
-                saved_path = candidate
-            except OSError:
-                saved_path = None
+    saved_path = save_report(settings, report, task.strip(), resolve_thread_id())
     if saved_path is not None:
         parts.append(f"Relatório completo salvo em: {saved_path}")
     parts.append(report)
@@ -290,4 +314,56 @@ def deep_research(task: str) -> str:
     return output
 
 
-__all__ = ["deep_research", "build_research_graph", "ResearchState", "Finding"]
+def build_research_node(settings: Settings | None = None, model: Any = None):
+    """Constrói nó do grafo principal que executa deep research como resposta.
+
+    Usado pelo ``SUBGRAPH_REGISTRY`` do grafo (tarefa roteada pelo router):
+    a tarefa vem da última mensagem human do turno; o relatório (ou a falha
+    amigável) vira mensagem do assistente e encerra o turno. Mesma fonte da
+    tool (:func:`run_research` + :func:`save_report`) — nunca lança exceção.
+    """
+
+    def research_node(state: dict) -> dict:
+        settings_node = settings or get_settings()
+        task = ""
+        for message in reversed(list(state.get("messages") or [])):
+            if getattr(message, "type", "") == "human":
+                task = _message_text(message).strip()
+                break
+        if not task:
+            return {
+                "messages": [
+                    AIMessage(content="Erro: tarefa de pesquisa vazia. Especifique o que investigar.")
+                ]
+            }
+        try:
+            outcome = run_research(task, settings=settings_node, model=model)
+        except Exception as exc:
+            return {"messages": [AIMessage(content=f"Erro: research falhou: {type(exc).__name__}: {exc}")]}
+        report = outcome["report"]
+        if not report or outcome["web_ok"] == 0:
+            return {
+                "messages": [
+                    AIMessage(
+                        content=(
+                            "Erro: research não produziu relatório "
+                            "(nenhuma fonte coletada com sucesso)."
+                        )
+                    )
+                ]
+            }
+        save_report(settings_node, report, task, resolve_thread_id())
+        return {"messages": [AIMessage(content=report)]}
+
+    return research_node
+
+
+__all__ = [
+    "deep_research",
+    "build_research_graph",
+    "run_research",
+    "save_report",
+    "build_research_node",
+    "ResearchState",
+    "Finding",
+]

@@ -1,20 +1,30 @@
-"""Grafo ReAct explicito em LangGraph.
+"""Grafo ReAct explícito em LangGraph com roteamento automático de tarefas.
 
 Estrutura:
 
-    START -> agent --(tool calls?)--> tools -> agent -> ... -> END
+    START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
+              \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                       \\--(não tem)--------------------------> END
 
+- no ``router``: classifica a última mensagem human
+  (:func:`~darwin.router.decide_route`) e grava a rota no estado (canal
+  ``route``); nome não registrado ou falha cai no ``agent`` (fallback
+  seguro);
 - no ``agent``: invoca o LLM (com as ferramentas vinculadas) e devolve a
   mensagem gerada;
 - no ``tools``: executa as chamadas de ferramenta pedidas pelo modelo
-  (``ToolNode``) e devolve as mensagens de observacao;
-- a aresta condicional usa ``tools_condition``: se a ultima mensagem do
-  agente contem ``tool_calls`` vai para ``tools``; caso contrario, ``END``.
+  (``ToolNode``) e devolve as mensagens de observação;
+- ``deep_research_run``: subgrafo de pesquisa roteado (registro
+  ``SUBGRAPH_REGISTRY``) — responde o turno com o relatório;
+- a aresta condicional do ``agent`` usa ``tools_condition``: se a última
+  mensagem do agente contém ``tool_calls`` vai para ``tools``; caso
+  contrário, ``END``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
@@ -26,8 +36,16 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from .config import Settings, get_settings
 from .llm import build_llm
+from .research import build_research_node
+from .router import AGENT_ROUTE, decide_route
 from .state import AgentState
 from .tools import TOOLS
+
+# Registro de subgrafos por tarefa (design D3 do task-router): nome da rota
+# -> fábrica do nó. Novos subgrafos plugam aqui sem alterar o roteamento.
+SUBGRAPH_REGISTRY: dict[str, Callable[..., Any]] = {
+    "deep_research": build_research_node,
+}
 
 
 def build_graph(
@@ -37,8 +55,10 @@ def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     system_prompt: str | None = None,
     settings: Settings | None = None,
+    router_model: BaseChatModel | None = None,
+    research_model: BaseChatModel | None = None,
 ):
-    """Monta e compila o grafo ReAct.
+    """Monta e compila o grafo com roteamento automático.
 
     Args:
         model: chat model a usar; por padrao cria o modelo NVIDIA (`build_llm`).
@@ -47,11 +67,16 @@ def build_graph(
             ``InMemorySaver`` (memoria do processo).
         system_prompt: instrucoes de sistema; por padrao vem das settings.
         settings: configuracao; por padrao ``get_settings()``.
+        router_model: modelo da classificação do router (DI de testes);
+            por padrao o modelo principal.
+        research_model: modelo do subgrafo de pesquisa roteado (DI de
+            testes); por padrao o subgrafo cria o seu via ``build_llm``.
     """
     settings = settings or get_settings()
     tool_list = list(TOOLS) if tools is None else list(tools)
     model = model or build_llm(settings)
     system_prompt = system_prompt if system_prompt is not None else settings.system_prompt
+    classifier = router_model or model
 
     model_with_tools = model.bind_tools(tool_list) if tool_list else model
 
@@ -62,9 +87,38 @@ def build_graph(
         response = model_with_tools.invoke(messages)
         return {"messages": [response]}
 
+    def route_task(state: AgentState) -> dict:
+        """Classifica a última mensagem human e grava a rota no estado."""
+        messages = list(state.get("messages", []))
+        text = ""
+        for message in reversed(messages):
+            if getattr(message, "type", "") == "human":
+                content = getattr(message, "content", "")
+                text = content if isinstance(content, str) else str(content)
+                break
+        route = decide_route(text, classifier)
+        if route not in SUBGRAPH_REGISTRY:
+            route = AGENT_ROUTE  # fallback seguro: só rotas registradas ou agent
+        return {"route": route}
+
     builder = StateGraph(AgentState)
+    builder.add_node("router", route_task)
     builder.add_node("agent", call_model)
-    builder.add_edge(START, "agent")
+
+    subgraph_nodes: dict[str, str] = {}
+    for name, factory in SUBGRAPH_REGISTRY.items():
+        node_name = f"{name}_run"
+        builder.add_node(node_name, factory(settings=settings, model=research_model))
+        subgraph_nodes[name] = node_name
+
+    builder.add_edge(START, "router")
+    builder.add_conditional_edges(
+        "router",
+        lambda state: state.get("route", AGENT_ROUTE),
+        {**subgraph_nodes, AGENT_ROUTE: "agent"},
+    )
+    for node_name in subgraph_nodes.values():
+        builder.add_edge(node_name, END)
 
     if tool_list:
         builder.add_node("tools", ToolNode(tool_list))

@@ -22,13 +22,17 @@ O grafo SHALL começar em `START → router`; o nó `router` SHALL classificar a
 - **WHEN** a chamada/classificação do router falha (erro de modelo, resposta inesperada)
 - **THEN** o turno segue pelo `agent` (fallback seguro), sem erro para o usuário
 
-### Requirement: Gate heurístico para mensagens triviais
+### Requirement: Gate heurístico por palavras-chave
 
-O router SHALL pular a classificação por LLM quando a última mensagem for curta (abaixo de um limite de caracteres) e não contiver palavras-chave de pesquisa, roteando diretamente para `agent` sem chamada adicional de modelo.
+O router SHALL pular a classificação por LLM quando a última mensagem não contiver palavras-chave de pesquisa, roteando diretamente para `agent` sem chamada adicional de modelo (trivial ou longa). Mensagens com palavras-chave de pesquisa SHALL passar pela classificação LLM de uma palavra antes de rotear.
 
 #### Scenario: Mensagem trivial sem custo extra
-- **WHEN** o usuário envia "oi" (curta, sem keywords)
+- **WHEN** o usuário envia "oi" (sem keywords de pesquisa)
 - **THEN** o turno vai direto ao `agent` e nenhuma chamada de classificação é feita
+
+#### Scenario: Mensagem longa sem keyword
+- **WHEN** a mensagem é longa mas não contém keywords de pesquisa
+- **THEN** o turno vai direto ao `agent` sem classificação
 
 #### Scenario: Mensagem com keyword classifica
 - **WHEN** a mensagem contém keyword de pesquisa

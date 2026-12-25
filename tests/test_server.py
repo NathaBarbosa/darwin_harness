@@ -480,3 +480,26 @@ def test_trace_store_is_bounded() -> None:
     assert len(steps) == 2
     assert [s["node"] for s in steps] == ["n3", "n4"]
     assert [s["seq"] for s in steps] == [4, 5]
+
+
+# --------------------------------------------------------------------------
+# Decisão do router no stream/trace (task-router)
+# --------------------------------------------------------------------------
+
+
+def test_step_event_carries_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="ok")])
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client, "POST", f"/api/threads/{thread_id}/messages", json={"message": "oi"}
+    )
+
+    router_steps = [d for e, d in events if e == "step" and d.get("node") == "router"]
+    assert router_steps and router_steps[0].get("route") == "agent"
+
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    assert any(
+        s["type"] == "step" and s.get("node") == "router" and s.get("route") == "agent"
+        for s in trace
+    )

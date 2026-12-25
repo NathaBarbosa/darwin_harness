@@ -23,13 +23,13 @@ O grafo atual (`src/darwin/graph.py`) é `START → agent ⇄ tools → END` com
 
 `build_graph` passa a: `START → router`; aresta condicional do router lê `state["route"]` e roteia para o nó do subgrafo registrado (hoje `deep_research_run`) ou `agent`. `AgentState` ganha `route: NotRequired[str]` (canal simples, sem reducer — o router escreve, a aresta lê). Nó roteado de deep research → `END` (resultado como resposta do turno). O `agent ⇄ tools` permanece idêntico.
 
-### D2. Classificação em duas camadas (gate + LLM leve)
+### D2. Classificação em duas camadas (gate por keyword + LLM leve)
 
 `router.py::decide_route(text, model)`:
-1. **Gate**: sem keywords de pesquisa (`RESEARCH_KEYWORDS` pt/en: "pesquis", "investig", "deep research", "relatório", "fontes", "research", "report", "a fundo", "em profundidade"…) **ou** mensagem curta (< `GATE_CHARS`=40) sem keyword → `"agent"` sem chamar o modelo;
-2. **LLM**: mesma instância `ChatNVIDIA`, prompt de uma linha ("Classifique: 'research' se a mensagem pede pesquisa profunda com fontes; 'chat' caso contrário. Responda uma palavra."), `max_tokens` baixo (≈16) via kwargs do invoke; parse defensivo: saída contém "research" → `"deep_research"`, senão `"agent"`;
+1. **Gate**: sem keywords de pesquisa (`RESEARCH_KEYWORDS` pt/en: "pesquis", "investig", "deep research", "relatório", "fontes", "research", "report", "a fundo", "em profundidade"…) → `"agent"` **sem chamar o modelo** — zero custo em qualquer mensagem que não sinalize pesquisa (trivial ou longa; evita calls inúteis e protege modelos roteirizados de testes); com keyword → classificação;
+2. **LLM**: mesma instância `ChatNVIDIA`, prompt de uma linha ("Classifique: 'research' se a mensagem pede pesquisa profunda com fontes; 'chat' caso contrário. Responda uma palavra."); parse defensivo: saída contém "research" → `"deep_research"`, senão `"agent"`; **sem cap de `max_tokens`** — descoberto no e2e real: o Qwen4 é raciocinante e o teto baixo (16) é consumido pelo thinking, devolvendo conteúdo vazio (o fallback seguro mascarava o erro roteando tudo pro agent); o prompt de uma palavra já basta;
 3. **Fallback**: qualquer exceção/parse estranho → `"agent"`.
-`build_graph(..., router_model=None)` — sem ele, `build_llm(settings)`; testes injetam modelo roteirizado dedicado (não consume as respostas do modelo principal).
+`build_graph(..., router_model=None)` — sem ele, o modelo principal; testes injetam `router_model` (classificação) e `research_model` (subgrafo roteado) dedicados, para nenhum roteiro consumir a resposta errada.
 
 ### D3. Registro de subgrafos
 

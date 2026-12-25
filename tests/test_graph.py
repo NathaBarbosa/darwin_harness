@@ -13,6 +13,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.types import Command
 
 from darwin import cli
+from darwin import research as research_module
 from darwin import terminal as terminal_module
 from darwin.cli import build_run_config, run_turn
 from darwin.config import Settings
@@ -237,3 +238,69 @@ def test_terminal_rejection_returns_message_to_model(monkeypatch, tmp_path) -> N
     tool_messages = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     assert any("REJEITADO" in m.content for m in tool_messages)
     assert out["messages"][-1].content == "entendido, nao vou executar."
+
+
+# --------------------------------------------------------------------------
+# Router automático de tarefas (task-router)
+# --------------------------------------------------------------------------
+
+
+def test_router_gate_trivial_goes_to_agent() -> None:
+    """Mensagem sem keyword: gate pula a classificação e vai direto ao agent."""
+    model = ScriptedChatModel(responses=[AIMessage(content="olá!")])
+    router = ScriptedChatModel(responses=[])  # nunca deve ser consumido
+    graph = build_graph(model=model, tools=[], settings=_settings(), router_model=router)
+
+    out = graph.invoke(
+        {"messages": [HumanMessage(content="oi")]},
+        config={"configurable": {"thread_id": "t-router-gate"}},
+    )
+
+    assert out["messages"][-1].content == "olá!"
+    assert router.calls == 0
+    assert out["route"] == "agent"
+
+
+def test_router_routes_research_to_subgraph(monkeypatch) -> None:  # noqa: ANN001
+    """Keyword + classificação 'research': subgrafo roteado responde o turno."""
+    monkeypatch.setattr(
+        research_module,
+        "search_results",
+        lambda query, max_results=5: (
+            [{"title": "T", "url": "https://example.com", "snippet": "S"}],
+            None,
+        ),
+    )
+    router = ScriptedChatModel(responses=[AIMessage(content="research")])
+    research_model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "web_search",
+                        "args": {"query": "langgraph"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="PRONTO"),
+            AIMessage(content="# Relatório\nfinal [1]"),
+        ]
+    )
+    graph = build_graph(
+        model=ScriptedChatModel(responses=[]),
+        tools=[],
+        settings=_settings(),
+        router_model=router,
+        research_model=research_model,
+    )
+
+    out = graph.invoke(
+        {"messages": [HumanMessage(content="pesquise a fundo sobre langgraph com fontes")]},
+        config={"configurable": {"thread_id": "t-router-research"}},
+    )
+
+    assert out["route"] == "deep_research"
+    assert out["messages"][-1].content == "# Relatório\nfinal [1]"

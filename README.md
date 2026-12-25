@@ -21,6 +21,7 @@ hardness_0.1/
 │   ├── terminal.py               # run_terminal: terminal no host com aprovação humana
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
+│   ├── router.py                 # roteamento automático de tarefas (gate + classificação)
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
@@ -32,6 +33,7 @@ hardness_0.1/
     ├── test_terminal.py          # testes do run_terminal (aprovação, timeout, auditoria)
     ├── test_webfetch.py          # testes das tools de web (urllib mockado)
     ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
+    ├── test_router.py            # testes do roteador automático (gate, classificação, fallback)
     ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
     └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
 ├── web/                          # frontend (Vite + React 19 + TS + HeroUI v3; build → dist servido pelo FastAPI)
@@ -41,14 +43,29 @@ hardness_0.1/
 ## Fluxo do grafo
 
 ```
-START -> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
-             \--(não tem)-------------------------------> END
+START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
+          \--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                   \--(não tem)-----------------------------> END
 ```
 
+- **`router`**: classifica a última mensagem do usuário (gate por keywords → LLM de uma palavra) e grava a rota no estado; sem keyword ou qualquer falha → `agent` (fallback seguro).
 - **`agent`**: invoca o `ChatNVIDIA` com as ferramentas vinculadas (`bind_tools`) e prompt de sistema.
 - **`tools`**: `ToolNode` executa as chamadas pedidas pelo modelo e devolve as observações.
+- **`deep_research_run`**: subgrafo de pesquisa roteado pelo registro `SUBGRAPH_REGISTRY` — responde o turno com o relatório.
 - **`tools_condition`**: decide a rota (ferramenta ou fim).
 - **Checkpointer**: `InMemorySaver`, histórico mantido por `thread_id`.
+
+## Router
+
+O nó `router` na entrada do grafo roteia tarefas para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — hoje: `deep_research`):
+
+- **Gate por keywords**: mensagem sem palavras-chave de pesquisa (`pesquis`, `investig`, `a fundo`, `fontes`, `relatório`, `research`, `report`…) vai direto ao agente ReAct — **zero chamadas LLM extras** (um "oi" não custa nada);
+- **Classificação**: com keyword, chamada LLM de uma palavra ("research"/"chat"); só pedido explícito de pesquisa aprofundada roteia para o subgrafo;
+- **Fallback seguro**: qualquer falha, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento);
+- **Observabilidade**: o evento `step` do trace/stream carrega a decisão (`route`); `GET /api/graph` mostra `router` + nós de subgrafo;
+- **Sem cap de tokens na classificação**: o Qwen4 é raciocinante — teto baixo de tokens é consumido pelo thinking e a resposta vem vazia (descoberto no e2e; o prompt de uma palavra já basta).
+
+Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente.
 
 ## Configuração
 

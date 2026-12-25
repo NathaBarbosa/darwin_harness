@@ -176,7 +176,11 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
                         continue
                     if not isinstance(delta, dict):
                         continue
-                    out.put(("step", {"node": node_name, "status": "complete"}))
+                    step_data: dict = {"node": node_name, "status": "complete"}
+                    route = delta.get("route")
+                    if isinstance(route, str) and route:
+                        step_data["route"] = route  # decisão do router (task-router)
+                    out.put(("step", step_data))
                     for message in delta.get("messages") or []:
                         for call in getattr(message, "tool_calls", None) or []:
                             call_id = str(call.get("id") or call.get("name") or "")
