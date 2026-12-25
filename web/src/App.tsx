@@ -222,22 +222,27 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-dvh bg-white text-neutral-900">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-neutral-200">
-        <div className="flex items-center justify-between border-b border-neutral-200 p-3">
-          <h1 className="text-lg font-semibold">Darwin</h1>
+    <div className="flex h-dvh bg-background text-foreground">
+      <aside className="flex w-64 shrink-0 flex-col border-r border-white/10 bg-[var(--darwin-sidebar)]">
+        <div className="flex items-center justify-between border-b border-white/10 p-3">
+          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--darwin-text)]">
+            <span className="inline-block size-2.5 rounded-full bg-[var(--darwin-accent)] shadow-[0_0_8px_var(--darwin-accent)]" />
+            Darwin
+          </h1>
           <Button size="sm" onPress={() => void newThread()}>
             Nova
           </Button>
         </div>
-        <nav className="flex-1 overflow-y-auto p-2">
+        <nav className="flex-1 overflow-y-auto overscroll-contain p-2">
           {threads.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => void selectThread(t.id)}
-              className={`mb-1 block w-full truncate rounded-lg px-3 py-2 text-left text-sm ${
-                t.id === activeId ? "bg-neutral-200 font-medium" : "hover:bg-neutral-100"
+              className={`mb-1 block w-full truncate rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                t.id === activeId
+                  ? "bg-[var(--darwin-surface-2)] font-medium text-[var(--darwin-text)]"
+                  : "text-[var(--darwin-muted)] hover:bg-[var(--darwin-surface)] hover:text-[var(--darwin-text)]"
               }`}
               title={t.id}
             >
@@ -267,7 +272,7 @@ export default function App() {
           </Tabs.ListContainer>
 
           <Tabs.Panel id="chat" className="flex min-h-0 flex-1 flex-col">
-            <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+            <div className="flex flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
               {error && (
                 <Alert status="danger">
                   <Alert.Indicator />
@@ -278,25 +283,25 @@ export default function App() {
                 </Alert>
               )}
               {!activeId && !busy && (
-                <p className="m-auto text-neutral-500">Conectando ao Darwin…</p>
+                <p className="m-auto text-[var(--darwin-muted)]">Conectando ao Darwin…</p>
               )}
               {messages.map((m, i) => (
                 <MessageBubble key={i} message={m} />
               ))}
               {live && <LiveBubble live={live} />}
               {live?.tool && (
-                <p className="flex items-center gap-2 text-sm text-neutral-500">
+                <p className="flex items-center gap-2 text-sm text-[var(--darwin-muted)]">
                   <Spinner size="sm" /> usando ferramenta: {live.tool}
                 </p>
               )}
               {busy && !live && (
-                <p className="flex items-center gap-2 text-sm text-neutral-500">
+                <p className="flex items-center gap-2 text-sm text-[var(--darwin-muted)]">
                   <Spinner size="sm" /> pensando…
                 </p>
               )}
             </div>
 
-            <div className="flex items-end gap-2 border-t border-neutral-200 p-3">
+            <div className="flex items-end gap-2 border-t border-white/10 p-3">
               <TextArea
                 aria-label="Mensagem para o Darwin"
                 placeholder="Escreva sua mensagem… (Enter envia, Shift+Enter quebra linha)"
@@ -325,7 +330,7 @@ export default function App() {
             <GraphView activeNode={activeNode} />
           </Tabs.Panel>
 
-          <Tabs.Panel id="trace" className="min-h-0 flex-1 overflow-y-auto">
+          <Tabs.Panel id="trace" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <TraceView steps={traceSteps} />
           </Tabs.Panel>
         </Tabs>
@@ -339,13 +344,13 @@ export default function App() {
 function MessageBubble({ message }: { message: ApiMessage }) {
   if (message.role === "human") {
     return (
-      <div className="max-w-[80%] self-end rounded-2xl bg-neutral-900 px-4 py-2 text-sm whitespace-pre-wrap text-white">
+      <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-[var(--darwin-user-bg)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-user-fg)]">
         {message.content}
       </div>
     );
   }
   return (
-    <div className="max-w-[80%] self-start rounded-2xl bg-neutral-100 px-4 py-2 text-sm whitespace-pre-wrap">
+    <div className="max-w-[80%] self-start rounded-2xl rounded-bl-md bg-[var(--darwin-surface)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-text)]">
       {message.content}
     </div>
   );
@@ -353,14 +358,14 @@ function MessageBubble({ message }: { message: ApiMessage }) {
 
 function LiveBubble({ live }: { live: LiveState }) {
   return (
-    <div className="max-w-[80%] self-start rounded-2xl bg-neutral-100 px-4 py-2 text-sm whitespace-pre-wrap">
+    <div className="max-w-[80%] self-start rounded-2xl rounded-bl-md bg-[var(--darwin-surface)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-text)]">
       {live.reasoning && (
-        <details className="mb-2 text-neutral-500">
+        <details className="mb-2 text-[var(--darwin-muted)]">
           <summary className="cursor-pointer text-xs">raciocínio</summary>
           <p className="mt-1 text-xs whitespace-pre-wrap">{live.reasoning}</p>
         </details>
       )}
-      {live.content || <span className="text-neutral-400">…</span>}
+      {live.content || <span className="text-[var(--darwin-muted)]">…</span>}
     </div>
   );
 }

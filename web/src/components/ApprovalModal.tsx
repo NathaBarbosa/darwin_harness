@@ -49,7 +49,7 @@ export function ApprovalModal({ approval, busy, onDecide }: Props) {
             <Modal.Body>
               <p className="mb-2 text-sm font-medium break-all">{target}</p>
               {lines.length > 0 && (
-                <pre className="max-h-64 overflow-y-auto rounded-lg bg-neutral-100 p-3 text-xs whitespace-pre-wrap">
+                <pre className="max-h-64 overflow-y-auto overscroll-contain rounded-lg bg-black/25 p-3 text-xs whitespace-pre-wrap text-[#c9c9c9]">
                   {lines.join("\n")}
                 </pre>
               )}

@@ -7,6 +7,18 @@ const NODE_H = 48;
 const GAP_X = 110;
 const GAP_Y = 40;
 
+/** Paleta do grafo (dark estilo Obsidian). */
+const GRAPH = {
+  edge: "#4a4a4a",
+  nodeFill: "#262626",
+  nodeStroke: "#3d3d3d",
+  nodeText: "#d4d4d4",
+  terminalFill: "#202020",
+  activeFill: "#9d8cff",
+  activeStroke: "#b3a5ff",
+  activeText: "#17141f",
+} as const;
+
 interface Positioned {
   id: string;
   name: string;
@@ -104,12 +116,16 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
     };
   }, []);
 
-  if (error) return <p className="p-4 text-sm text-red-700">Erro ao carregar grafo: {error}</p>;
-  if (!graph) return <p className="p-4 text-sm text-neutral-500">Carregando grafo…</p>;
+  if (error) {
+    return <p className="p-4 text-sm text-[#e06c6c]">Erro ao carregar grafo: {error}</p>;
+  }
+  if (!graph) {
+    return <p className="p-4 text-sm text-[var(--darwin-muted)]">Carregando grafo…</p>;
+  }
 
   const { positions, width, height } = layout(graph);
   return (
-    <div className="h-full overflow-auto p-4">
+    <div className="h-full overflow-auto overscroll-contain p-4">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="mx-auto block"
@@ -125,7 +141,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
             markerHeight="7"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="#737373" />
+            <path d="M 0 0 L 10 5 L 0 10 z" fill={GRAPH.edge} />
           </marker>
         </defs>
         {graph.edges.map((edge, i) => {
@@ -137,7 +153,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
               key={i}
               d={edgePath(from, to)}
               fill="none"
-              stroke="#a3a3a3"
+              stroke={GRAPH.edge}
               strokeWidth={1.5}
               strokeDasharray={edge.conditional ? "6 4" : undefined}
               markerEnd="url(#arrow)"
@@ -145,8 +161,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
           );
         })}
         {[...positions.values()].map((p) => {
-          const isActive =
-            activeNode != null && (p.id === activeNode || p.name === activeNode);
+          const isActive = activeNode != null && (p.id === activeNode || p.name === activeNode);
           const isTerminal = p.id === "__start__" || p.id === "__end__";
           return (
             <g key={p.id}>
@@ -156,8 +171,8 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
                 width={NODE_W}
                 height={NODE_H}
                 rx={isTerminal ? NODE_H / 2 : 12}
-                fill={isActive ? "#1d4ed8" : isTerminal ? "#f5f5f5" : "#ffffff"}
-                stroke={isActive ? "#1d4ed8" : "#d4d4d4"}
+                fill={isActive ? GRAPH.activeFill : isTerminal ? GRAPH.terminalFill : GRAPH.nodeFill}
+                stroke={isActive ? GRAPH.activeStroke : GRAPH.nodeStroke}
                 strokeWidth={isActive ? 2 : 1.25}
               />
               <text
@@ -165,7 +180,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
                 y={p.y + NODE_H / 2 + 4}
                 textAnchor="middle"
                 fontSize={13}
-                fill={isActive ? "#ffffff" : "#171717"}
+                fill={isActive ? GRAPH.activeText : GRAPH.nodeText}
               >
                 {p.name}
               </text>
@@ -173,7 +188,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
           );
         })}
       </svg>
-      <p className="mt-2 text-center text-xs text-neutral-400">
+      <p className="mt-2 text-center text-xs text-[var(--darwin-muted)]">
         {activeNode ? `executando: ${activeNode}` : "aresta tracejada = condicional"}
       </p>
     </div>

@@ -1,2 +1,135 @@
 @import "tailwindcss";
 @import "@heroui/styles";
+
+/* ==========================================================================
+   Tema Darwin — dark no estilo Obsidian (carvão + acento violeta).
+   Sobrescreve as variáveis semânticas do HeroUI v3 (via @heroui/styles) e
+   define a paleta própria do chat (--darwin-*). Trocar de tema = trocar
+   este bloco. O dark é aplicado por class="dark" data-theme="dark" no
+   <html> (ver index.html).
+   ========================================================================== */
+
+:root,
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Base e superfícies (carvão Obsidian) */
+  --background: #1e1e1e;
+  --foreground: #dcdcdc;
+  --surface: #262626;
+  --surface-foreground: #dcdcdc;
+  --overlay: #2a2a2a;
+  --overlay-foreground: #dcdcdc;
+  --default: #2e2e2e;
+  --default-foreground: #dcdcdc;
+  --muted: #949494;
+  --segment: #262626;
+  --segment-foreground: #dcdcdc;
+
+  /* Acento violeta (Obsidian) */
+  --accent: #9d8cff;
+  --accent-foreground: #17141f;
+  --focus: #9d8cff;
+  --link: #b0a3ff;
+
+  /* Campos de formulário */
+  --field-background: #2a2a2a;
+  --field-foreground: #dcdcdc;
+  --field-placeholder: #7d7d7d;
+  --field-border: #3a3a3a;
+
+  /* Bordas e separadores sutis */
+  --border: rgba(255, 255, 255, 0.09);
+  --separator: #333333;
+
+  /* Status */
+  --success: #5ecb8f;
+  --success-foreground: #10231a;
+  --warning: #e0b457;
+  --warning-foreground: #241c08;
+  --danger: #e06c6c;
+  --danger-foreground: #2a0f0f;
+
+  /* Scrollbar discreta */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-track: transparent;
+  --scrollbar-width: thin;
+
+  /* Sombras suaves para dark */
+  --surface-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --overlay-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --field-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  /* Paleta própria do chat */
+  --darwin-bg: #1e1e1e;
+  --darwin-sidebar: #232323;
+  --darwin-surface: #262626;
+  --darwin-surface-2: #303030;
+  --darwin-border: #383838;
+  --darwin-text: #dcdcdc;
+  --darwin-muted: #949494;
+  --darwin-accent: #9d8cff;
+  --darwin-accent-strong: #b3a5ff;
+  --darwin-user-bg: #3d3560;
+  --darwin-user-fg: #efecff;
+}
+
+html,
+body {
+  background: var(--darwin-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* --- Acabamento (task 3.1) --------------------------------------------- */
+
+/* Scrollbar fina e discreta (Firefox + WebKit) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+  background-clip: content-box;
+}
+
+/* Seleção de texto com o acento do tema */
+::selection {
+  background: color-mix(in srgb, var(--darwin-accent) 32%, transparent);
+  color: var(--darwin-text);
+}
+
+/* Foco visível para navegação por teclado (anel no acento) */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Movimento reduzido: desliga transições/animações */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

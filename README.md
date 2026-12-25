@@ -252,6 +252,8 @@ Aprovações HITL (terminal e escrita/edição de arquivos) abrem **modal com pr
 
 A observabilidade é **autônoma**: grafo, eventos ao vivo e trace por thread saem do próprio Darwin — o LangSmith segue opcional (`LANGSMITH_TRACING`), não é mais necessário para ver o que o agente está fazendo.
 
+**Tema**: dark no estilo **Obsidian** — fundo carvão (`#1e1e1e`), superfícies em degraus sutis, acento violeta (`#9d8cff`) e bolha do usuário em violeta escuro. Todo o tema vive num bloco único de variáveis CSS em `web/src/index.css` (variáveis semânticas do HeroUI + tokens `--darwin-*`), ativado por `class="dark" data-theme="dark"` no `<html>`; trocar de tema = trocar o bloco (a estrutura permite um tema light futuro). Acabamentos: scrollbar fina, seleção/foco com o acento, scroll contido por painel e respeito a `prefers-reduced-motion`.
+
 **Dev do frontend** (hot reload; requer `web` ativo em outro terminal):
 
 ```powershell

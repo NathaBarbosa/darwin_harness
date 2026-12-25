@@ -10,9 +10,9 @@ function timeOf(ts?: string): string {
 
 function TypeTag({ label, tone }: { label: string; tone: "node" | "tool" | "approval" }) {
   const styles: Record<string, string> = {
-    node: "bg-neutral-100 text-neutral-600",
-    tool: "bg-amber-100 text-amber-800",
-    approval: "bg-blue-100 text-blue-800",
+    node: "bg-[var(--darwin-surface-2)] text-[var(--darwin-muted)]",
+    tool: "bg-[#3a2f16] text-[#e8c468]",
+    approval: "bg-[#2f2a4d] text-[#c3b6ff]",
   };
   return (
     <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${styles[tone]}`}>{label}</span>
@@ -24,11 +24,13 @@ function Preview({ title, content }: { title: string; content: string }) {
     <Accordion className="mt-2">
       <Accordion.Item>
         <Accordion.Heading>
-          <Accordion.Trigger className="text-xs text-neutral-500">{title}</Accordion.Trigger>
+          <Accordion.Trigger className="text-xs text-[var(--darwin-muted)]">{title}</Accordion.Trigger>
         </Accordion.Heading>
         <Accordion.Panel>
           <Accordion.Body>
-            <pre className="text-xs whitespace-pre-wrap">{content}</pre>
+            <pre className="rounded-lg bg-black/25 p-2 text-xs whitespace-pre-wrap text-[#c9c9c9]">
+              {content}
+            </pre>
           </Accordion.Body>
         </Accordion.Panel>
       </Accordion.Item>
@@ -43,11 +45,11 @@ function TraceEntry({ step }: { step: TraceStep }) {
     const starting = step.status === "start";
     const preview = starting ? step.input_preview : step.output_preview;
     return (
-      <div className="rounded-xl border border-neutral-200 p-3">
-        <div className="flex items-center gap-2 text-sm">
+      <div className="rounded-xl border border-[var(--darwin-border)] bg-[var(--darwin-surface)] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--darwin-text)]">
           <TypeTag label={starting ? "tool iniciou" : "tool concluiu"} tone="tool" />
           <span className="font-medium">{step.name}</span>
-          <span className="ml-auto text-xs text-neutral-400">{time}</span>
+          <span className="ml-auto text-xs text-[var(--darwin-muted)]">{time}</span>
         </div>
         {preview ? <Preview title={starting ? "ver entrada" : "ver saída"} content={preview} /> : null}
       </div>
@@ -58,11 +60,11 @@ function TraceEntry({ step }: { step: TraceStep }) {
     const payload = step.payload;
     const target = payload?.command ?? payload?.path ?? "";
     return (
-      <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
-        <div className="flex items-center gap-2 text-sm">
+      <div className="rounded-xl border border-[#3d3560] bg-[#26223a] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--darwin-text)]">
           <TypeTag label="aprovação" tone="approval" />
           <span className="font-medium break-all">{target}</span>
-          <span className="ml-auto text-xs text-neutral-400">{time}</span>
+          <span className="ml-auto text-xs text-[var(--darwin-muted)]">{time}</span>
         </div>
       </div>
     );
@@ -70,7 +72,7 @@ function TraceEntry({ step }: { step: TraceStep }) {
 
   // passo de nó
   return (
-    <div className="flex items-center gap-2 px-1 text-xs text-neutral-500">
+    <div className="flex items-center gap-2 px-1 text-xs text-[var(--darwin-muted)]">
       <TypeTag label={step.node ?? "?"} tone="node" />
       <span>{step.status === "start" ? "iniciou" : "concluiu"}</span>
       <span className="ml-auto">{time}</span>
@@ -82,7 +84,7 @@ function TraceEntry({ step }: { step: TraceStep }) {
 export function TraceView({ steps }: { steps: TraceStep[] }) {
   if (steps.length === 0) {
     return (
-      <p className="p-4 text-sm text-neutral-500">
+      <p className="p-4 text-sm text-[var(--darwin-muted)]">
         Sem passos ainda — envie uma mensagem para ver a execução ao vivo.
       </p>
     );
