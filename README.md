@@ -22,7 +22,8 @@ hardness_0.1/
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
-│   └── cli.py                    # terminal interativo + streaming + aprovação
+│   ├── cli.py                    # terminal interativo + streaming + aprovação
+│   └── server.py                 # darwin-web: FastAPI (SSE + aprovação HITL)
 └── tests/
     ├── test_graph.py             # testes de fumaça offline (modelo roteirizado)
     ├── test_sandbox.py           # testes da tool run_python (Docker mockado)
@@ -31,6 +32,8 @@ hardness_0.1/
     ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
     ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
     └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
+├── web/                          # frontend (Vite + React 19 + TS + HeroUI v3; build → dist servido pelo FastAPI)
+└── openspec/                     # specs e mudanças (workflow OpenSpec)
 ```
 
 ## Fluxo do grafo
@@ -201,6 +204,38 @@ Seis tools nativas para arquivos no host (`src/darwin/files.py`), com escopo res
 | `edit_file(path, old_string, new_string, replace_all?)` | Substituição exata (ocorrência única, salvo `replace_all`) | **y/n** (com preview) |
 
 Limites: 200 resultados nas buscas (com aviso de truncagem), saída truncada em 20.000 chars, `.git`/`.venv`/`node_modules`/caches ignorados nas buscas, binários recusados. A aprovação de escrita/edição usa o mesmo fluxo do `run_terminal` no CLI.
+
+## Web
+
+Interface web do Darwin: **FastAPI** (`src/darwin/server.py`) + frontend **HeroUI v3** (React 19/TS/Vite) em `web/`.
+
+```powershell
+.\agent.ps1 web        # ou: make web — serve http://127.0.0.1:8000
+```
+
+Bind em `127.0.0.1` (porta `DARWIN_WEB_PORT`, padrão 8000), sem auth — uso local single-user. Threads são efêmeras (InMemorySaver morre com o servidor).
+
+**API** (docs interativos em `/docs`):
+
+| Endpoint | Função |
+| --- | --- |
+| `POST /api/threads` · `GET /api/threads` | criar / listar threads |
+| `GET /api/threads/{id}/messages` | histórico + `pending_approval` |
+| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `approval`, `done`, `error`) |
+| `POST /api/threads/{id}/approval` | retomar turno HITL (`{"approved": bool}`); 409 sem pendência |
+| `/` | frontend buildado (`web/dist`, quando existir) |
+
+Aprovações HITL (terminal e escrita/edição de arquivos) abrem **modal com preview** na UI; ao recarregar a thread, pendências são reabertas via `pending_approval`.
+
+**Dev do frontend** (hot reload; requer `web` ativo em outro terminal):
+
+```powershell
+cd web
+npm install    # primeira vez
+npm run dev    # http://localhost:5173 (proxy /api → 8000)
+```
+
+Build de produção: `cd web; npm run build` — o FastAPI serve `web/dist` automaticamente quando existir.
 
 ## Testes
 
