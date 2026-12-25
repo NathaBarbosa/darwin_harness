@@ -40,6 +40,26 @@ class ScriptedChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=response)])
 
 
+class AgentRouterModel(BaseChatModel):
+    """Router falso: toda triagem decide ``agent`` sem consumir o modelo do agente."""
+
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "agent-router"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+        self.calls += 1
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(content='{"route":"agent","reason":"router de teste"}')
+                )
+            ]
+        )
+
+
 def _settings() -> Settings:
     return Settings(
         nvidia_api_key=None,
@@ -82,7 +102,7 @@ def test_react_loop_calls_tool_and_answers() -> None:
             AIMessage(content="O resultado e 4."),
         ]
     )
-    graph = build_graph(model=model, settings=_settings())
+    graph = build_graph(model=model, settings=_settings(), router_model=AgentRouterModel())
     config = {"configurable": {"thread_id": "test-thread"}}
     result = graph.invoke({"messages": [HumanMessage(content="Quanto e 2 + 2?")]}, config=config)
 
@@ -95,7 +115,7 @@ def test_react_loop_calls_tool_and_answers() -> None:
 
 def test_memory_keeps_history_per_thread() -> None:
     model = ScriptedChatModel(responses=[AIMessage(content="ok 1"), AIMessage(content="ok 2")])
-    graph = build_graph(model=model, settings=_settings())
+    graph = build_graph(model=model, settings=_settings(), router_model=AgentRouterModel())
     config = {"configurable": {"thread_id": "thread-a"}}
     graph.invoke({"messages": [HumanMessage(content="primeira")]}, config=config)
     result = graph.invoke({"messages": [HumanMessage(content="segunda")]}, config=config)
@@ -117,7 +137,7 @@ def test_run_turn_streams_and_returns_final_text(capsys) -> None:
             AIMessage(content="17 * 23 = 391."),
         ]
     )
-    graph = build_graph(model=model, settings=_settings())
+    graph = build_graph(model=model, settings=_settings(), router_model=AgentRouterModel())
     config = build_run_config("thread-stream", _settings())
 
     final_text = run_turn(graph, "Quanto e 17 * 23?", config)
@@ -165,6 +185,7 @@ def _terminal_graph(monkeypatch, tmp_path, responses, execute=None):
         tools=[run_terminal],
         system_prompt="Teste.",
         settings=_settings(),
+        router_model=AgentRouterModel(),
     )
 
 
@@ -245,20 +266,21 @@ def test_terminal_rejection_returns_message_to_model(monkeypatch, tmp_path) -> N
 # --------------------------------------------------------------------------
 
 
-def test_router_gate_trivial_goes_to_agent() -> None:
-    """Mensagem sem keyword: gate pula a classificação e vai direto ao agent."""
+def test_router_trivial_shortcut_goes_to_agent() -> None:
+    """Conversa trivial: atalho pula a triagem LLM e vai direto ao agent."""
     model = ScriptedChatModel(responses=[AIMessage(content="olá!")])
     router = ScriptedChatModel(responses=[])  # nunca deve ser consumido
     graph = build_graph(model=model, tools=[], settings=_settings(), router_model=router)
 
     out = graph.invoke(
         {"messages": [HumanMessage(content="oi")]},
-        config={"configurable": {"thread_id": "t-router-gate"}},
+        config={"configurable": {"thread_id": "t-router-trivial"}},
     )
 
     assert out["messages"][-1].content == "olá!"
     assert router.calls == 0
     assert out["route"] == "agent"
+    assert out["route_reason"] == ""
 
 
 def test_router_routes_research_to_subgraph(monkeypatch) -> None:  # noqa: ANN001

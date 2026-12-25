@@ -42,6 +42,26 @@ class ScriptedChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=response)])
 
 
+class AgentRouterModel(BaseChatModel):
+    """Router falso: toda triagem decide ``agent`` sem consumir o modelo do agente."""
+
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "agent-router"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+        self.calls += 1
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(content='{"route":"agent","reason":"router de teste"}')
+                )
+            ]
+        )
+
+
 def _settings() -> Settings:
     return Settings(
         nvidia_api_key=None,
@@ -89,6 +109,7 @@ def _client(
         model=model,
         tools=tools if tools is not None else [],
         settings=_settings(),
+        router_model=AgentRouterModel(),
     )
     return TestClient(create_app(graph=graph, web_dist=web_dist))
 
@@ -504,6 +525,129 @@ def test_step_event_carries_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         s["type"] == "step" and s.get("node") == "router" and s.get("route") == "agent"
         for s in trace
     )
+
+
+def test_step_event_carries_route_reason_in_stream_and_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="ok")])
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/messages",
+        json={"message": "calcule 2 + 2"},
+    )
+
+    router_steps = [
+        d
+        for e, d in events
+        if e == "step" and d.get("node") == "router" and d.get("status") == "complete"
+    ]
+    assert router_steps and router_steps[0]["route"] == "agent"
+    assert router_steps[0]["reason"] == "router de teste"
+
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    trace_router = [
+        s
+        for s in trace
+        if s["type"] == "step"
+        and s.get("node") == "router"
+        and s.get("status") == "complete"
+    ]
+    assert trace_router and trace_router[0]["route"] == "agent"
+    assert trace_router[0]["reason"] == "router de teste"
+
+
+def test_step_event_omits_reason_on_trivial_shortcut(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="olá!")])
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client, "POST", f"/api/threads/{thread_id}/messages", json={"message": "oi"}
+    )
+
+    router_steps = [d for e, d in events if e == "step" and d.get("node") == "router"]
+    assert router_steps and router_steps[0]["route"] == "agent"
+    assert all("reason" not in d for d in router_steps)
+
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    trace_router = [s for s in trace if s["type"] == "step" and s.get("node") == "router"]
+    assert trace_router and all("reason" not in s for s in trace_router)
+
+
+def test_triage_routes_to_orchestrator_with_reason_in_stream_and_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mensagem composta sem palavras-chave: triagem LLM roteia e explica a rota."""
+    plan = json.dumps(
+        {
+            "subtasks": [
+                {
+                    "id": "t1",
+                    "role": "pesquisador",
+                    "objective": "Levantar precos atuais",
+                    "depends_on": [],
+                }
+            ]
+        }
+    )
+    router_model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content='{"route":"orchestrator","reason":"combina pesquisa web e calculo"}'
+            )
+        ]
+    )
+    research_model = ScriptedChatModel(
+        responses=[
+            AIMessage(content=plan),
+            AIMessage(content="Resumo do worker."),
+            AIMessage(content="# Relatorio\n\nResposta final [t1]."),
+        ]
+    )
+    graph = build_graph(
+        model=ScriptedChatModel(responses=[]),
+        tools=[],
+        settings=_settings(),
+        router_model=router_model,
+        research_model=research_model,
+    )
+    client = TestClient(create_app(graph=graph, web_dist=tmp_path / "dist"))
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/messages",
+        json={"message": "levante os precos atuais e calcule o custo total em 12 meses"},
+    )
+
+    router_steps = [
+        d
+        for e, d in events
+        if e == "step" and d.get("node") == "router" and d.get("status") == "complete"
+    ]
+    assert [(d["route"], d["reason"]) for d in router_steps] == [
+        ("orchestrator", "combina pesquisa web e calculo")
+    ]
+    assert events[-1][0] == "done"
+    assert "Resposta final [t1]" in events[-1][1]["text"]
+
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    trace_router = [
+        s
+        for s in trace
+        if s["type"] == "step"
+        and s.get("node") == "router"
+        and s.get("status") == "complete"
+    ]
+    assert [(s["route"], s["reason"]) for s in trace_router] == [
+        ("orchestrator", "combina pesquisa web e calculo")
+    ]
 
 
 # --------------------------------------------------------------------------

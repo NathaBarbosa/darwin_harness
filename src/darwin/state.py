@@ -13,3 +13,4 @@ class AgentState(TypedDict):
 
     messages: Annotated[list[AnyMessage], add_messages]
     route: NotRequired[str]  # decisão do nó router ("agent" ou nome de subgrafo)
+    route_reason: NotRequired[str]  # motivo curto da triagem do router (opcional)

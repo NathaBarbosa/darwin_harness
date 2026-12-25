@@ -143,7 +143,8 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
 
     - ``messages``: tokens/reasoning do nó ``agent`` e ``step`` (start) em
       transições de nó (deduplicado por visita);
-    - ``updates``: deltas de superpasso → ``step`` (complete), ``tool`` start
+    - ``updates``: deltas de superpasso → ``step`` (complete; o do router leva
+      ``route`` e, quando houver, o ``reason`` da triagem), ``tool`` start
       (com preview dos argumentos) e ``tool`` end (com preview do resultado,
       casado por ``tool_call_id``);
     - ``custom``: eventos ``subtask`` do orquestrador (``type=subtask``) são
@@ -185,6 +186,9 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
                     route = delta.get("route")
                     if isinstance(route, str) and route:
                         step_data["route"] = route  # decisão do router (task-router)
+                    reason = delta.get("route_reason")
+                    if isinstance(reason, str) and reason:
+                        step_data["reason"] = reason  # motivo da triagem (opcional)
                     out.put(("step", step_data))
                     for message in delta.get("messages") or []:
                         for call in getattr(message, "tool_calls", None) or []:

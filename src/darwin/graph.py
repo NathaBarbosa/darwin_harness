@@ -7,10 +7,10 @@ Estrutura:
                \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
                         \\--(não tem)--------------------------> END
 
-- no ``router``: classifica a última mensagem human
-  (:func:`~darwin.router.decide_route`) e grava a rota no estado (canal
-  ``route``); nome não registrado ou falha cai no ``agent`` (fallback
-  seguro);
+- no ``router``: triagem da última mensagem human
+  (:func:`~darwin.router.triage_task`) e grava a rota e o motivo no estado
+  (canais ``route`` e ``route_reason``); nome não registrado ou falha cai no
+  ``agent`` (fallback seguro);
 - no ``agent``: invoca o LLM (com as ferramentas vinculadas) e devolve a
   mensagem gerada;
 - no ``tools``: executa as chamadas de ferramenta pedidas pelo modelo
@@ -42,7 +42,7 @@ from .config import Settings, get_settings
 from .llm import build_llm
 from .orchestrator import build_orchestrator_node
 from .research import build_research_node
-from .router import AGENT_ROUTE, decide_route
+from .router import AGENT_ROUTE, triage_task
 from .state import AgentState
 from .tools import TOOLS
 
@@ -94,7 +94,7 @@ def build_graph(
         return {"messages": [response]}
 
     def route_task(state: AgentState) -> dict:
-        """Classifica a última mensagem human e grava a rota no estado."""
+        """Tria a última mensagem human e grava a rota e o motivo no estado."""
         messages = list(state.get("messages", []))
         text = ""
         for message in reversed(messages):
@@ -102,10 +102,13 @@ def build_graph(
                 content = getattr(message, "content", "")
                 text = content if isinstance(content, str) else str(content)
                 break
-        route = decide_route(text, classifier)
+        decision = triage_task(
+            text, classifier, max_subtasks=settings.orchestrator_max_subtasks
+        )
+        route = decision.route
         if route not in SUBGRAPH_REGISTRY:
             route = AGENT_ROUTE  # fallback seguro: só rotas registradas ou agent
-        return {"route": route}
+        return {"route": route, "route_reason": decision.reason}
 
     builder = StateGraph(AgentState)
     builder.add_node("router", route_task)

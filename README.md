@@ -22,7 +22,7 @@ hardness_0.1/
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
 │   ├── orchestrator.py           # orquestração multiagente: planner → supervisor (Send) → worker → síntese
-│   ├── router.py                 # roteamento automático de tarefas (gate + classificação)
+│   ├── router.py                 # roteamento automático (triagem semântica LLM)
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
@@ -35,7 +35,7 @@ hardness_0.1/
     ├── test_webfetch.py          # testes das tools de web (urllib mockado)
     ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
     ├── test_orchestrator.py      # testes do subgrafo orquestrador (plano, workers, síntese, eventos)
-    ├── test_router.py            # testes do roteador automático (gate, classificação, fallback)
+    ├── test_router.py            # testes do roteador automático (triagem semântica, atalho trivial, fallback)
     ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
     └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
 ├── web/                          # frontend (Vite + React 19 + TS + HeroUI v3; build → dist servido pelo FastAPI)
@@ -45,13 +45,13 @@ hardness_0.1/
 ## Fluxo do grafo
 
 ```
-START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
-          ├──(tarefa composta?)--> orchestrator_run -> END
-          └──(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
-                          \--(não tem)----------------------------> END
+START -> router --(triagem: deep_research)--> deep_research_run -> END
+          ├──(triagem: orchestrator)--> orchestrator_run -> END
+          └──(triagem: agent / fallback)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                          \--(não tem)----------------------------------> END
 ```
 
-- **`router`**: classifica a última mensagem do usuário (gate por keywords → LLM de uma palavra) e grava a rota no estado; sem keyword ou qualquer falha → `agent` (fallback seguro).
+- **`router`**: triagem semântica LLM da última mensagem do usuário (necessidade e viabilidade da orquestração; atalho sem LLM só para vazio/conversa trivial) e grava a rota e o motivo no estado; qualquer falha → `agent` (fallback seguro).
 - **`agent`**: invoca o `ChatNVIDIA` com as ferramentas vinculadas (`bind_tools`) e prompt de sistema.
 - **`tools`**: `ToolNode` executa as chamadas pedidas pelo modelo e devolve as observações.
 - **`deep_research_run`**: subgrafo de pesquisa roteado pelo registro `SUBGRAPH_REGISTRY` — responde o turno com o relatório.
@@ -61,13 +61,13 @@ START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
 
 ## Router
 
-O nó `router` na entrada do grafo roteia tarefas para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — `deep_research` e `orchestrator`):
+O nó `router` na entrada do grafo decide a rota para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — `deep_research` e `orchestrator`) ou para o agente ReAct (`agent`) por **triagem semântica LLM** — sem depender de palavras-chave:
 
-- **Gate por keywords**: mensagem sem palavras-chave de pesquisa (`pesquis`, `investig`, `a fundo`, `fontes`, `relatório`, `research`, `report`…) nem de orquestração (`orquestr`, `multiagente`, `em etapas`, `divida`, `decomponha`, `workflow`, `compare`, `pesquise e`…) vai direto ao agente ReAct — **zero chamadas LLM extras** (um "oi" não custa nada);
-- **Classificação**: com keyword, chamada LLM de uma palavra (`research` / `orchestrate` / `chat`); pedido explícito de pesquisa aprofundada roteia para `deep_research`, tarefa composta que combina áreas/etapas roteia para `orchestrator`, o resto vai ao agente;
-- **Fallback seguro**: qualquer falha, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento);
-- **Observabilidade**: o evento `step` do trace/stream carrega a decisão (`route`); `GET /api/graph` mostra `router` + nós de subgrafo;
-- **Sem cap de tokens na classificação**: o Qwen4 é raciocinante — teto baixo de tokens é consumido pelo thinking e a resposta vem vazia (descoberto no e2e; o prompt de uma palavra já basta).
+- **Atalho sem LLM**: mensagens vazias ou conversa trivial curta (`oi`, `obrigado`, `ok`, `bom dia!`…) vão direto ao agente ReAct — **zero chamadas LLM extras**;
+- **Triagem LLM estruturada**: qualquer outra mensagem (curta ou longa, mesmo sem palavras-chave) passa por uma chamada curta que devolve `{"route", "reason"}`, avaliando **necessidade** (ganho real de decompor em ≥2 subtarefas com papéis distintos, com paralelismo/dependências) e **viabilidade** (todas as ações cabem nas ferramentas somente leitura do catálogo `AGENT_SPECS`). Tarefas que exigem terminal ou escrita/edição de arquivos → `agent` (ferramentas mutantes exigem aprovação humana e ficam no agente ReAct); pesquisa profunda com fontes → `deep_research`; dúvida ou tarefa simples → `agent`;
+- **Fallback seguro**: qualquer falha, JSON inválido, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento);
+- **Observabilidade**: o evento `step` do router no trace/stream carrega a rota (`route`) e, quando houver, o motivo curto da triagem (`reason`, truncado em 200 chars); `GET /api/graph` mostra `router` + nós de subgrafo;
+- **Sem cap de tokens na triagem**: o Qwen4 é raciocinante — teto baixo de tokens é consumido pelo thinking e a resposta vem vazia (descoberto no e2e).
 
 Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente. A rota `orchestrator` está detalhada em [Orquestração multiagente](#orquestração-multiagente).
 
@@ -218,7 +218,7 @@ A tool `deep_research(task)` faz **pesquisa agêntica** em um subgrafo: planeja 
 
 ## Orquestração multiagente
 
-A rota `orchestrator` (`src/darwin/orchestrator.py`) atende tarefas compostas — pedidos que combinam áreas ou etapas e se beneficiam de subtarefas executadas por múltiplos agentes. Exemplo: *"compare o preço do plano X e do plano Y e calcule a diferença percentual em etapas"*. O `router` só roteia para cá com keyword de orquestração (`orquestr`, `multiagente`, `em etapas`, `divida`, `decomponha`, `workflow`, `compare`, `pesquise e`…) **e** classificação LLM `orchestrate`; o resto segue no agente ReAct.
+A rota `orchestrator` (`src/darwin/orchestrator.py`) atende tarefas compostas — pedidos que combinam áreas ou etapas e se beneficiam de subtarefas executadas por múltiplos agentes. Exemplo: *"avalie se vale mais a pena o plano A ou o B: levante os preços atuais, calcule o custo em 12 meses e compare com o orçamento do projeto"*. A rota é decidida pela **triagem semântica LLM** do `router`: só vai para cá quando a tarefa se decompõe em ≥2 subtarefas úteis com papéis diferentes (ex.: pesquisador para dados atuais na web + analista para cálculo/leitura de arquivos, com paralelismo/dependências) e todas as ações cabem nas ferramentas somente leitura; tarefas que exigem terminal/escrita/edição, simples ou duvidosas seguem no agente ReAct.
 
 Topologia do subgrafo (`build_orchestrator_graph`):
 
