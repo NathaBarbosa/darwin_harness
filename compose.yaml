@@ -1,0 +1,38 @@
+# Darwin web — app em container (mudança OpenSpec 'docker-web').
+#
+#   docker compose up -d --build   # sobe em http://127.0.0.1:8000
+#   docker compose down            # derruba (dados persistem no volume)
+#
+# Publicação restrita a 127.0.0.1 do host (inalcançável na LAN). Segredos
+# vêm do .env (env_file). Volumes: repositório montado em /repo (file tools
+# e terminal operam no repo real), dados persistentes em /data (workspaces
+# de conversa + auditoria) e docker socket para a sandbox (d-out-d).
+services:
+  darwin-web:
+    build: .
+    container_name: darwin-web
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    environment:
+      DARWIN_WEB_HOST: 0.0.0.0
+      FILE_TOOLS_ROOT: /repo
+      SANDBOX_WORKSPACE_ROOT: /data/workspaces
+      TERMINAL_AUDIT_LOG: /data/terminal_audit.log
+      SANDBOX_DATA_VOLUME: darwin-data
+    volumes:
+      - .:/repo
+      - darwin-data:/data
+      # docker socket: sandbox run_python usa o daemon da máquina.
+      # O formato "//var/run/..." funciona no Docker Desktop (Windows/macOS)
+      # e é normalizado para "/var/run/..." no Linux.
+      - //var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  darwin-data:
+    # Nome explícito (sem prefixo de projeto do compose): o sandbox roda
+    # `docker run -v darwin-data:/data` FORA do compose e precisa do nome
+    # estável para montar o mesmo volume da app.
+    name: darwin-data

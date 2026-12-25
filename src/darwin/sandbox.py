@@ -17,6 +17,13 @@ dentro de um container Docker restrito:
   ``/workspace``; sem contexto, workspace efemero descartado ao final;
 - script montado somente leitura em ``/code`` e executado de ``/workspace``.
 
+**Modo container** (``SANDBOX_DATA_VOLUME`` definido, ex.: no compose):
+bind mounts de caminhos do container da app nao resolvem para o daemon
+(docker-out-of-docker) — neste modo o script vai por **stdin**
+(``python -I -``) e o workspace da thread e compartilhado por **volume
+nomeado** (``-v <volume>:/data``, ``--workdir /data/workspaces/<thread>``);
+efemero usa ``--workdir /tmp``. O modo host permanece inalterado.
+
 Configuracao via ambiente: ``SANDBOX_IMAGE``, ``SANDBOX_TIMEOUT``,
 ``SANDBOX_MEMORY``, ``SANDBOX_CPUS``, ``SANDBOX_PIDS_LIMIT``,
 ``SANDBOX_WORKSPACE_ROOT``, ``SANDBOX_MAX_TIMEOUT``,
@@ -25,6 +32,7 @@ Configuracao via ambiente: ``SANDBOX_IMAGE``, ``SANDBOX_TIMEOUT``,
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -77,17 +85,9 @@ def _validate_range(value: int | None, name: str, low: int, high: int) -> str | 
     return None
 
 
-def _docker_command(
-    code_dir: Path,
-    workspace: Path,
-    container_name: str,
-    settings,
-    memory: str,
-) -> list[str]:
-    """Monta o comando `docker run` restrito para executar o codigo."""
+def _docker_flags(settings, container_name: str, memory: str) -> list[str]:
+    """Flags de restrição compartilhadas pelos modos host e container."""
     return [
-        "docker",
-        "run",
         "--rm",
         "-i",
         "--name", container_name,
@@ -99,12 +99,68 @@ def _docker_command(
         "--tmpfs", f"/tmp:rw,size={settings.sandbox_tmpfs_size}",
         "--security-opt", "no-new-privileges=true",
         "--cap-drop", "ALL",
+    ]
+
+
+def _container_mode() -> tuple[bool, str]:
+    """Modo container (docker-out-of-docker): ativado por ``SANDBOX_DATA_VOLUME``."""
+    volume = os.getenv("SANDBOX_DATA_VOLUME", "").strip()
+    return bool(volume), volume
+
+
+def _docker_command(
+    code_dir: Path,
+    workspace: Path,
+    container_name: str,
+    settings,
+    memory: str,
+) -> list[str]:
+    """Monta o comando `docker run` restrito para executar o codigo (modo host)."""
+    return [
+        "docker",
+        "run",
+        *_docker_flags(settings, container_name, memory),
         "--workdir", "/workspace",
         "-v", f"{code_dir}:/code:ro",
         "-v", f"{workspace}:/workspace",
         settings.sandbox_image,
         "python", "-I", "/code/main.py",
     ]
+
+
+def _docker_command_container(
+    volume: str,
+    workspace_dir: str | None,
+    container_name: str,
+    settings,
+    memory: str,
+) -> list[str]:
+    """`docker run` do modo container: codigo via stdin; workspace via volume nomeado.
+
+    ``workspace_dir`` é o caminho do workspace da thread dentro do volume
+    (``/data/workspaces/<thread>``); ``None`` para efêmero (sem mount,
+    ``--workdir /tmp``).
+    """
+    cmd = ["docker", "run", *_docker_flags(settings, container_name, memory)]
+    if workspace_dir is not None:
+        cmd += ["-v", f"{volume}:/data", "--workdir", workspace_dir]
+    else:
+        cmd += ["--workdir", "/tmp"]
+    cmd += [settings.sandbox_image, "python", "-I", "-"]
+    return cmd
+
+
+def _chown_for_sandbox(workspace: Path) -> None:
+    """Best-effort: dá uid 1000 (usuário da imagem sandbox) posse do workspace.
+
+    No modo container a app roda como root e o sandbox como não-root (uid
+    1000); sem a posse, escritas no volume nomeado falham com PermissionError.
+    No-op silencioso fora do Linux/root (ex.: modo host no Windows).
+    """
+    try:
+        os.chown(workspace, 1000, 1000)
+    except (OSError, AttributeError, NotImplementedError):
+        pass
 
 
 def _kill_container(container_name: str) -> None:
@@ -164,36 +220,53 @@ def run_python(code: str, timeout_s: int | None = None, memory_mb: int | None = 
     memory = f"{memory_mb}m" if memory_mb is not None else settings.sandbox_memory
 
     container_name = f"darwin-sandbox-{uuid.uuid4().hex[:12]}"
+    volume_mode, volume = _container_mode()
     workspace, persistent = _resolve_workspace(settings, resolve_thread_id())
+    code_dir: Path | None = None
     try:
-        with tempfile.TemporaryDirectory(prefix="darwin_sandbox_") as code_tmp:
-            code_dir = Path(code_tmp)
+        run_input: str | None = None
+        if volume_mode:
+            # modo container (d-out-d): código via stdin; workspace via volume
+            if persistent:
+                _chown_for_sandbox(workspace)  # sandbox roda como uid 1000
+            cmd = _docker_command_container(
+                volume,
+                str(workspace) if persistent else None,
+                container_name,
+                settings,
+                memory,
+            )
+            run_input = code
+        else:
+            code_dir = Path(tempfile.mkdtemp(prefix="darwin_sandbox_"))
             (code_dir / "main.py").write_text(code, encoding="utf-8")
-
             cmd = _docker_command(code_dir, workspace, container_name, settings, memory)
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
-                _kill_container(container_name)
-                return f"Erro: execucao excedeu o timeout de {timeout}s e foi interrompida."
-            except FileNotFoundError:
-                return "Erro: Docker nao encontrado no PATH."
-            except OSError as exc:
-                return f"Erro ao executar o sandbox: {exc}"
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=run_input,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            _kill_container(container_name)
+            return f"Erro: execucao excedeu o timeout de {timeout}s e foi interrompida."
+        except FileNotFoundError:
+            return "Erro: Docker nao encontrado no PATH."
+        except OSError as exc:
+            return f"Erro ao executar o sandbox: {exc}"
 
-            output = (proc.stdout or "") + (proc.stderr or "")
-            status = "ok" if proc.returncode == 0 else f"falhou (exit code {proc.returncode})"
-            if not output.strip():
-                return f"[sandbox: {status}]"
-            return _truncate(f"[sandbox: {status}]\n{output}")
+        output = (proc.stdout or "") + (proc.stderr or "")
+        status = "ok" if proc.returncode == 0 else f"falhou (exit code {proc.returncode})"
+        if not output.strip():
+            return f"[sandbox: {status}]"
+        return _truncate(f"[sandbox: {status}]\n{output}")
     finally:
+        if code_dir is not None:
+            shutil.rmtree(code_dir, ignore_errors=True)
         if not persistent:
             shutil.rmtree(workspace, ignore_errors=True)
 

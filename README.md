@@ -10,6 +10,8 @@ Copiloto pessoal implementado como agente **ReAct** com **LangGraph explícito**
 hardness_0.1/
 ├── .env.example                  # modelo de variáveis de ambiente
 ├── pyproject.toml                # projeto uv (dependências)
+├── Dockerfile                    # imagem multi-stage da app web (node → python)
+├── compose.yaml                  # darwin-web: 127.0.0.1:8000 + volumes + docker socket
 ├── src/darwin/
 │   ├── config.py                 # Settings lidas do ambiente / .env
 │   ├── llm.py                    # build_llm() -> ChatNVIDIA (Qwen 4)
@@ -242,6 +244,22 @@ npm run dev    # http://localhost:5173 (proxy /api → 8000)
 ```
 
 Build de produção: `cd web; npm run build` — o FastAPI serve `web/dist` automaticamente quando existir.
+
+## Docker
+
+A app web roda em container: imagem **multi-stage** (Node builda `web/dist`; runtime Python com `uv`, `docker-ce-cli`, `git`/`curl`) e compose publicando **apenas em `127.0.0.1:8000`** (inalcançável na LAN).
+
+```powershell
+docker compose up -d --build   # sobe (http://127.0.0.1:8000)
+docker compose logs -f         # logs
+docker compose down            # derruba (dados persistem no volume `darwin-data`)
+```
+
+**Volumes**: o repositório é montado em `/repo` (`FILE_TOOLS_ROOT` — file tools e terminal operam no repo real); dados persistentes no volume `darwin-data` (`/data`: workspaces de conversa + `terminal_audit.log`); o docker socket permite que a sandbox `run_python` use o daemon da máquina (**docker-out-of-docker** — neste modo o código vai por stdin e o workspace por volume nomeado).
+
+**Limites** (por design): o container roda como root (o socket docker exige; o boundary é o container, em máquina pessoal); `run_terminal` no container opera no ambiente do container (repo em `/repo` rw; instalações de sistema são efêmeras — persiste o que estiver em `/data`); conflito de porta se a web do host (`agent.ps1 web`) e o container rodarem juntos — um ou outro; o **CLI no host permanece inalterado**.
+
+> O volume `darwin-data` tem nome explícito no compose (`name:`) porque o sandbox o monta por nome fora do compose (sem o prefixo de projeto).
 
 ## Testes
 

@@ -267,6 +267,76 @@ def test_workspace_rejects_unsafe_thread_id(
 
 
 # --------------------------------------------------------------------------
+# Modo container (SANDBOX_DATA_VOLUME — docker-out-of-docker, docker-web D7)
+# --------------------------------------------------------------------------
+
+
+def test_container_mode_uses_stdin_and_volume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SANDBOX_DATA_VOLUME", "darwin-data")
+    monkeypatch.setenv("SANDBOX_WORKSPACE_ROOT", str(tmp_path / "ws"))
+    calls = _install_fake_docker(monkeypatch, run_proc=RunProc(stdout="ok\n"))
+
+    run_python.invoke(
+        {"code": "print(1)"},
+        config={"configurable": {"thread_id": "thread-vol"}},
+    )
+
+    (run_cmd, run_kwargs) = _run_calls(calls)[0]
+    assert run_kwargs.get("input") == "print(1)"  # código via stdin
+    assert run_cmd[-3:] == ["python", "-I", "-"]
+    assert "-v" in run_cmd
+    assert run_cmd[run_cmd.index("-v") + 1] == "darwin-data:/data"
+    assert run_cmd[run_cmd.index("--workdir") + 1] == str(tmp_path / "ws" / "thread-vol")
+    assert "/code" not in " ".join(run_cmd)  # sem mount de código
+
+
+def test_container_mode_ephemeral_no_mount(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SANDBOX_DATA_VOLUME", "darwin-data")
+    calls = _install_fake_docker(monkeypatch, run_proc=RunProc(stdout="ok\n"))
+
+    run_python.invoke({"code": "print(1)"})  # sem thread → efêmero
+
+    run_cmd = _run_calls(calls)[0][0]
+    assert "-v" not in run_cmd
+    assert run_cmd[run_cmd.index("--workdir") + 1] == "/tmp"
+
+
+def test_container_mode_chowns_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # a app container roda como root; o sandbox como uid 1000 — sem chown,
+    # escritas no volume falhariam com PermissionError (e2e real)
+    monkeypatch.setenv("SANDBOX_DATA_VOLUME", "darwin-data")
+    monkeypatch.setenv("SANDBOX_WORKSPACE_ROOT", str(tmp_path / "ws"))
+    _install_fake_docker(monkeypatch, run_proc=RunProc(stdout="ok\n"))
+    chowned: list[tuple[str, int, int]] = []
+    # raising=False: `os.chown` não existe no Windows (produção trata como no-op)
+    monkeypatch.setattr(
+        sandbox.os, "chown", lambda p, u, g: chowned.append((str(p), u, g)), raising=False
+    )
+
+    run_python.invoke(
+        {"code": "print(1)"},
+        config={"configurable": {"thread_id": "thread-ch"}},
+    )
+
+    assert chowned and chowned[0][1:] == (1000, 1000)
+
+
+def test_host_mode_unchanged_without_volume_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SANDBOX_DATA_VOLUME", raising=False)
+    calls = _install_fake_docker(monkeypatch, run_proc=RunProc(stdout="ok\n"))
+
+    run_python.invoke({"code": "print(1)"})
+
+    run_cmd = _run_calls(calls)[0][0]
+    assert run_cmd[-3:] == ["python", "-I", "/code/main.py"]
+    assert any(spec.endswith(":/code:ro") for spec in _mount_specs(run_cmd))
+
+
+def _mount_specs(cmd: list[str]) -> list[str]:
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-v"]
+
+
+# --------------------------------------------------------------------------
 # Limites por chamada: timeout_s / memory_mb (robust-sandbox)
 # --------------------------------------------------------------------------
 

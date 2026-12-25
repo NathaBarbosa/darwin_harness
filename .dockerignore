@@ -1,0 +1,22 @@
+# Contexto de build enxuto: runtime não precisa de git, venv, testes ou caches.
+.git
+.gitignore
+.venv
+.env
+.env.example
+.pytest_cache
+.langgraph_api
+__pycache__
+**/__pycache__
+*.pyc
+web/node_modules
+web/dist
+openspec
+tests
+docker
+scripts
+Makefile
+agent.ps1
+agent.cmd
+opencode.json
+README.md

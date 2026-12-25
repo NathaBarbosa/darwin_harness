@@ -386,14 +386,15 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
 
 
 def main() -> int:
-    """Entrypoint ``darwin-web``: sobe uvicorn local (127.0.0.1)."""
+    """Entrypoint ``darwin-web``: sobe uvicorn (default 127.0.0.1; ``DARWIN_WEB_HOST``)."""
     import uvicorn
 
     settings = get_settings()
     port = int(os.getenv("DARWIN_WEB_PORT", str(DEFAULT_WEB_PORT)))
+    host = os.getenv("DARWIN_WEB_HOST", "127.0.0.1")
     app = create_app(settings=settings)
-    print(f"Darwin web: http://127.0.0.1:{port} (docs da API: /docs)")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+    print(f"Darwin web: http://{host}:{port} (docs da API: /docs)")
+    uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
 
 

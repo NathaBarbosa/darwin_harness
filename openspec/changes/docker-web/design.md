@@ -58,6 +58,16 @@ Comandos executam dentro do container (repo em `/repo` rw; ferramentas: git/curl
 
 Se a web do host (`agent.ps1 web`) e o container rodarem juntos, conflito na 8000 — documentar "um ou outro" (o compose pode mudar porta via `DARWIN_WEB_PORT` no `.env`… na prática a porta publicada é fixa no compose; mudar `ports` é edição trivial).
 
+### D7. Modo container do sandbox (stdin + volume) — adicionado durante o apply
+
+Bind mounts de caminhos do container da app NÃO resolvem para o daemon (d-out-d: `/tmp/...` e `/data/...` não existem no host/VM). Adaptação em `sandbox.py` ativada por env explícita `SANDBOX_DATA_VOLUME` (definida no compose; ausente = modo host, comportamento atual intacto):
+
+- **código via stdin**: `docker run -i … python -I -` com o código em `communicate(input=…)` — sem mount `/code`, efêmero de verdade;
+- **workspace de thread**: mount do volume nomeado (`-v <volume>:/data`, rw) + `--workdir /data/workspaces/<thread>` — app e sandbox veem os mesmos arquivos;
+- **efêmero** (sem thread): sem mount, `--workdir /tmp` (tmpfs já montado; `/workspace` da imagem é read-only com `--read-only`).
+
+Timeout com `docker kill`, auditoria, truncamento e flags de hardening: idênticos aos dois modos. O MODIFIED em `sandbox-execucao` cobre o mecanismo de entrega (mount `:ro` **ou** stream stdin).
+
 ## Risks / Trade-offs
 
 - [Socket docker = controle do daemon pelo container] → intrínseco a d-out-d; máquina pessoal, app do usuário; documentado. Alternativa futura: socket proxy restritivo.
