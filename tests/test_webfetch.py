@@ -18,6 +18,8 @@ from darwin.webfetch import web_fetch, web_search
 class FakeResponse:
     """Resposta HTTP falsa com headers reais (EmailMessage)."""
 
+    status = 200  # status HTTP padrão (testes de bloqueio sobrescrevem)
+
     def __init__(self, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
         self._body = body
         self.headers = EmailMessage()
@@ -196,3 +198,44 @@ def test_web_search_no_results(opener) -> None:  # noqa: ANN001
     result = web_search.invoke({"query": "xyzabc"})
 
     assert "nenhum resultado" in result
+
+
+def test_web_search_blocked_challenge_explicit(opener) -> None:  # noqa: ANN001
+    # cenário real observado: HTTP 202 + página de desafio (sem resultados)
+    challenge = b"<html><body><form id='challenge-form'>captcha required</form></body></html>"
+    response = FakeResponse(challenge)
+    response.status = 202
+    opener(response=response)
+
+    result = web_search.invoke({"query": "psicologia saude mental"})
+
+    assert "bloqueada" in result
+    assert "nenhum resultado" not in result  # bloqueio explícito, nunca silêncio
+    assert "web_fetch" in result  # orienta fontes alternativas
+
+
+def test_web_search_blocked_captcha_markers(opener) -> None:  # noqa: ANN001
+    # HTTP 200 mas com marcadores de CAPTCHA/challenge e sem resultados
+    opener(response=FakeResponse(b"<html><body>captcha challenge page</body></html>"))
+
+    result = web_search.invoke({"query": "x"})
+
+    assert "bloqueada" in result
+
+
+def test_web_search_results_not_blocked_by_markers(opener) -> None:  # noqa: ANN001
+    # página de resultados REAIS contendo "challenge" não é bloqueio
+    # (falso positivo evitado: marcadores só valem sem resultados)
+    html = (
+        b'<div class="result">'
+        b'<a class="result__a" href="https://example.com/c">Crossfit Challenge 2026</a>'
+        b'<a class="result__snippet" href="#">Competicao de crossfit</a>'
+        b"</div>"
+    )
+    opener(response=FakeResponse(html))
+
+    result = web_search.invoke({"query": "crossfit challenge"})
+
+    assert "[search: ok]" in result
+    assert "Crossfit Challenge 2026" in result
+    assert "bloqueada" not in result

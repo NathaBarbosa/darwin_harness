@@ -193,15 +193,19 @@ def search_results(query: str, max_results: int = 5) -> tuple[list[dict[str, str
 
     ``resultados`` é uma lista de ``{title, url, snippet}`` (máximo de
     ``max_results``, clampado em 1..10). Em falha de rede/parsing devolve
-    ``([], mensagem)``.
+    ``([], mensagem)``. Desafio anti-bot (HTTP 202 ou marcadores
+    CAPTCHA/challenge sem resultados parseados) vira **erro explícito de
+    bloqueio** — nunca "nenhum resultado" (mudança ``search-block-detection``).
     """
     if not isinstance(max_results, int) or isinstance(max_results, bool):
         max_results = 5
     max_results = max(1, min(10, max_results))
 
     url = SEARCH_URL.format(query=urllib.parse.quote_plus(query))
+    status: int | None = None
     try:
         with _http_open(url) as response:
+            status = getattr(response, "status", None)
             charset = response.headers.get_content_charset() or "utf-8"
             body = response.read(MAX_DOWNLOAD_BYTES).decode(charset, errors="replace")
     except urllib.error.HTTPError as exc:
@@ -216,7 +220,24 @@ def search_results(query: str, max_results: int = 5) -> tuple[list[dict[str, str
         parser.feed(body)
     except Exception:  # parsing defensivo: nunca derruba o chamador
         parser.results = []
-    return parser.results[:max_results], None
+    if parser.results:
+        return parser.results[:max_results], None
+
+    # Sem resultados parseados: distingue busca legitimamente vazia de
+    # desafio anti-bot (HTTP 202 ou marcadores CAPTCHA/challenge no corpo).
+    # Marcadores só são avaliados sem resultados — página de resultados com
+    # "challenge" no snippet (busca legível) não é bloqueio. Falso positivo
+    # raro aceito: busca vazia que ecoe as palavras no corpo; o erro orienta
+    # o contorne via web_fetch.
+    body_lower = body.lower()
+    if status == 202 or "captcha" in body_lower or "challenge" in body_lower:
+        return [], (
+            f"Erro: busca bloqueada pelo DuckDuckGo (anti-bot/CAPTCHA, HTTP {status}). "
+            "O buscador geral está fora do ar para esta máquina: colete fontes "
+            "diretamente com web_fetch (ex.: PubMed, Europe PMC, Wikipedia) ou "
+            "reformule a consulta."
+        )
+    return [], None
 
 
 def format_search_results(query: str, results: list[dict[str, str]]) -> str:
