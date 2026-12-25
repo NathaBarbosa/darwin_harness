@@ -6,7 +6,8 @@ dentro de um container Docker restrito:
 - ``--network none``: sem acesso a rede;
 - ``--read-only`` + ``--tmpfs /tmp``: filesystem raiz imutavel, /tmp efemero;
 - ``--memory`` / ``--cpus`` / ``--pids-limit``: limites de recursos;
-- timeout via ``subprocess`` (mata o container ao exceder);
+- timeout via ``subprocess``: ao exceder, ``docker kill`` encerra o container
+  (matar o cliente ``docker run`` nao derruba o container no daemon);
 - diretorio temporario montado somente leitura em ``/workspace``.
 
 Configuracao via ambiente: ``SANDBOX_IMAGE``, ``SANDBOX_TIMEOUT``,
@@ -18,6 +19,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -34,13 +36,14 @@ def _truncate(text: str) -> str:
     return text[:MAX_OUTPUT_CHARS] + f"\n... [saida truncada: {len(text)} caracteres no total]"
 
 
-def _docker_command(code_path: Path, workdir: Path, settings) -> list[str]:
+def _docker_command(code_path: Path, workdir: Path, settings, container_name: str) -> list[str]:
     """Monta o comando `docker run` restrito para executar o codigo."""
     return [
         "docker",
         "run",
         "--rm",
         "-i",
+        "--name", container_name,
         "--network", "none",
         "--memory", settings.sandbox_memory,
         "--cpus", str(settings.sandbox_cpus),
@@ -52,6 +55,23 @@ def _docker_command(code_path: Path, workdir: Path, settings) -> list[str]:
         settings.sandbox_image,
         "python", "-I", str(code_path.name),
     ]
+
+
+def _kill_container(container_name: str) -> None:
+    """Encerra o container de um timeout (best-effort); o ``--rm`` o remove.
+
+    Matar o processo cliente ``docker run`` nao derruba o container no daemon:
+    sem o ``docker kill``, um loop infinito continuaria rodando apos o timeout.
+    """
+    try:
+        # sem flags de tempo: nem toda versao do CLI suporta --time em kill
+        subprocess.run(
+            ["docker", "kill", container_name],
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 @tool
@@ -70,12 +90,14 @@ def run_python(code: str) -> str:
     if not shutil.which("docker"):
         return "Erro: Docker nao encontrado no PATH. Instale e inicie o Docker Desktop."
 
+    container_name = f"darwin-sandbox-{uuid.uuid4().hex[:12]}"
+
     with tempfile.TemporaryDirectory(prefix="darwin_sandbox_") as tmp:
         workdir = Path(tmp)
         code_path = workdir / "main.py"
         code_path.write_text(code, encoding="utf-8")
 
-        cmd = _docker_command(code_path, workdir, settings)
+        cmd = _docker_command(code_path, workdir, settings, container_name)
         try:
             proc = subprocess.run(
                 cmd,
@@ -86,6 +108,7 @@ def run_python(code: str) -> str:
                 timeout=settings.sandbox_timeout,
             )
         except subprocess.TimeoutExpired:
+            _kill_container(container_name)
             return f"Erro: execucao excedeu o timeout de {settings.sandbox_timeout}s e foi interrompida."
         except FileNotFoundError:
             return "Erro: Docker nao encontrado no PATH."

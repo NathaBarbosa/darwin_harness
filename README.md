@@ -99,7 +99,7 @@ A tool `run_python` (`src/darwin/sandbox.py`) executa código Python arbitrário
 | Sem rede | `--network none` |
 | Filesystem raiz imutável | `--read-only` + `--tmpfs /tmp` |
 | Limites de recursos | `--memory 512m --cpus 1 --pids-limit 256` |
-| Tempo máximo | `SANDBOX_TIMEOUT` (padrão 30s,mata o processo) |
+| Tempo máximo | `SANDBOX_TIMEOUT` (padrão 30s; ao exceder, `docker kill` encerra o container) |
 | Workspace efêmero | diretório temporário montado em `/workspace:ro` |
 
 Requisitos: Docker em execução (`docker info` deve responder). Ajuste via `.env`:

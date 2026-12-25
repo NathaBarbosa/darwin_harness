@@ -47,6 +47,7 @@ def test_run_python_builds_restricted_command(monkeypatch: pytest.MonkeyPatch) -
 
     cmd = captured["cmd"]
     assert cmd[:2] == ["docker", "run"]
+    assert "--name" in cmd and cmd[cmd.index("--name") + 1].startswith("darwin-sandbox-")
     assert "--network" in cmd and cmd[cmd.index("--network") + 1] == "none"
     assert "--read-only" in cmd
     assert "--memory" in cmd
@@ -58,14 +59,30 @@ def test_run_python_builds_restricted_command(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_run_python_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    class KilledProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
     def fake_run(cmd, **kwargs):  # noqa: ANN001
-        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout"))
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout"))
+        return KilledProc()  # docker kill
 
     monkeypatch.setattr(sandbox.shutil, "which", lambda _: "docker")
     monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
 
     result = run_python.invoke({"code": "import time; time.sleep(999)"})
     assert "timeout" in result.lower()
+
+    # o container nomeado do `docker run` deve ser morto no timeout
+    run_cmd = calls[0]
+    container_name = run_cmd[run_cmd.index("--name") + 1]
+    kill_cmds = [c for c in calls if c[:2] == ["docker", "kill"]]
+    assert kill_cmds == [["docker", "kill", container_name]]
 
 
 def test_run_python_truncates_large_output(monkeypatch: pytest.MonkeyPatch) -> None:
