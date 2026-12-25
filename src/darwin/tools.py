@@ -2,10 +2,12 @@
 
 Registro ``TOOLS``: ``calculator`` (aritmética), ``run_python`` (sandbox
 Docker), ``run_terminal`` (terminal no host com aprovação humana por
-comando), ``web_search`` e ``web_fetch`` (web somente leitura) e
-``deep_research`` (subgrafo iterativo de pesquisa profunda). Novas
-ferramentas do dominio do agente devem ser adicionadas aqui e incluidas em
-``TOOLS``.
+comando), ``web_search``/``web_fetch`` (web somente leitura),
+``deep_research`` (subgrafo de pesquisa profunda) e as tools de arquivos
+no host ``read_file``/``write_file``/``edit_file``/``list_dir``/
+``find_files``/``grep_files`` (fs-host: leitura sem aprovação, escrita
+com aprovação). Novas ferramentas do dominio do agente devem ser
+adicionadas aqui e incluidas em ``TOOLS``.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Callable
 
 from langchain_core.tools import BaseTool, tool
 
+from .files import edit_file, find_files, grep_files, list_dir, read_file, write_file
 from .research import deep_research
 from .sandbox import run_python
 from .terminal import run_terminal
@@ -66,4 +69,17 @@ def calculator(expression: str) -> str:
     return str(result)
 
 
-TOOLS: list[BaseTool] = [calculator, run_python, run_terminal, web_fetch, web_search, deep_research]
+TOOLS: list[BaseTool] = [
+    calculator,
+    run_python,
+    run_terminal,
+    web_fetch,
+    web_search,
+    deep_research,
+    read_file,
+    write_file,
+    edit_file,
+    list_dir,
+    find_files,
+    grep_files,
+]

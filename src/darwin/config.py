@@ -68,6 +68,9 @@ class Settings:
     langsmith_agent_id: str | None
     langsmith_agent_environment: str
 
+    # Tools de arquivos no host (fs-host; None = raiz do repo inferida)
+    file_tools_root: str | None = None
+
 
 def get_settings() -> Settings:
     """Le a configuracao atual do ambiente."""
@@ -97,6 +100,7 @@ def get_settings() -> Settings:
         ),
         web_fetch_max_chars=int(os.getenv("WEB_FETCH_MAX_CHARS", "30000")),
         research_max_tool_calls=int(os.getenv("RESEARCH_MAX_TOOL_CALLS", "12")),
+        file_tools_root=os.getenv("FILE_TOOLS_ROOT") or None,
         langsmith_tracing=_env_bool("LANGSMITH_TRACING", False),
         langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
         langsmith_agent_id=os.getenv("LANGSMITH_AGENT_ID"),

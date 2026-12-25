@@ -20,6 +20,7 @@ hardness_0.1/
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
+│   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
 │   └── cli.py                    # terminal interativo + streaming + aprovação
 └── tests/
@@ -27,7 +28,9 @@ hardness_0.1/
     ├── test_sandbox.py           # testes da tool run_python (Docker mockado)
     ├── test_terminal.py          # testes do run_terminal (aprovação, timeout, auditoria)
     ├── test_webfetch.py          # testes das tools de web (urllib mockado)
-    └── test_cli_approval.py      # testes do fluxo de aprovação no CLI
+    ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
+    ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
+    └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
 ```
 
 ## Fluxo do grafo
@@ -183,6 +186,21 @@ A tool `deep_research(task)` faz **pesquisa agêntica** em um subgrafo: planeja 
 - O subgrafo só tem as tools de web: a pesquisa **nunca pausa para aprovação** e o estado intermediário não vaza para a conversa.
 - Falhas web (CAPTCHA, timeouts) não derrubam o research: o relatório é gerado com o coletado e as limitações anotadas; se nada for coletado, devolve mensagem amigável.
 - Um research leva **minutos** (várias chamadas de LLM) e não imprime progresso no CLI.
+
+## Tools de arquivos
+
+Seis tools nativas para arquivos no host (`src/darwin/files.py`), com escopo restrito à **raiz do projeto** e ao **workspace de conversas** (`FILE_TOOLS_ROOT` opcional; fora do escopo — inclusive `..` e symlinks — erro amigável sem operação):
+
+| Tool | Função | Aprovação |
+| --- | --- | --- |
+| `read_file(path, offset?, limit?)` | Leitura de texto paginada, linhas numeradas | não requer (read-only) |
+| `list_dir(path?)` | Listagem de diretório (nome e tipo) | não requer (read-only) |
+| `find_files(pattern, path?)` | Busca recursiva por glob de nome | não requer (read-only) |
+| `grep_files(pattern, path?)` | Busca de conteúdo por regex (`caminho:linha: trecho`) | não requer (read-only) |
+| `write_file(path, content)` | Criar/substituir arquivo inteiro | **y/n** (com preview) |
+| `edit_file(path, old_string, new_string, replace_all?)` | Substituição exata (ocorrência única, salvo `replace_all`) | **y/n** (com preview) |
+
+Limites: 200 resultados nas buscas (com aviso de truncagem), saída truncada em 20.000 chars, `.git`/`.venv`/`node_modules`/caches ignorados nas buscas, binários recusados. A aprovação de escrita/edição usa o mesmo fluxo do `run_terminal` no CLI.
 
 ## Testes
 

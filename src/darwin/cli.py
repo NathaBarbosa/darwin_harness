@@ -80,10 +80,24 @@ def flush_tracing() -> None:
         pass
 
 
-def prompt_approval(command: str) -> bool:
-    """Pergunta ao usuário (stdin) se o comando de terminal pendente executa."""
+def prompt_approval(payload: dict) -> bool:
+    """Pergunta ao usuário (stdin) se a ação pendente é executada.
+
+    ``payload`` é o valor do interrupt: comando de terminal
+    (``terminal_approval``) ou operação de arquivo (``file_approval``).
+    """
     print()
-    print(f"{_APPROVAL_STYLE}[aprovação] comando do terminal:{_RESET} {command}")
+    if payload.get("type") == "file_approval":
+        operation = "escrita" if payload.get("operation") == "write" else "edição"
+        print(f"{_APPROVAL_STYLE}[aprovação] {operation} de arquivo:{_RESET} {payload.get('path', '')}")
+        preview = payload.get("preview")
+        if isinstance(preview, str):
+            print(f"{_APPROVAL_STYLE}  preview:{_RESET} {preview[:300]}")
+        elif isinstance(preview, dict):
+            print(f"{_APPROVAL_STYLE}  old:{_RESET} {str(preview.get('old', ''))[:200]}")
+            print(f"{_APPROVAL_STYLE}  new:{_RESET} {str(preview.get('new', ''))[:200]}")
+    else:
+        print(f"{_APPROVAL_STYLE}[aprovação] comando do terminal:{_RESET} {payload.get('command', '')}")
     while True:
         try:
             answer = input("executar? [s/n] ").strip().lower()
@@ -159,13 +173,13 @@ def run_turn(
             item
             for item in interrupts
             if isinstance(getattr(item, "value", None), dict)
-            and item.value.get("type") == "terminal_approval"
+            and item.value.get("type") in {"terminal_approval", "file_approval"}
         ]
         if not approvals:
             messages = state.values.get("messages", [])
             return extract_text(messages[-1]) if messages else ""
 
-        approved = prompt(str(approvals[0].value.get("command", "")))
+        approved = prompt(approvals[0].value)
         payload = Command(resume=approved)
 
 
