@@ -52,6 +52,13 @@ class Settings:
     sandbox_max_memory_mb: int
     sandbox_tmpfs_size: str
 
+    # Terminal no host (tool run_terminal, aprovação humana por comando)
+    terminal_timeout: int
+    terminal_audit_log: str
+
+    # Web (tools web_fetch / web_search, somente leitura)
+    web_fetch_max_chars: int
+
     # LangSmith
     langsmith_tracing: bool
     langsmith_endpoint: str
@@ -81,6 +88,11 @@ def get_settings() -> Settings:
         sandbox_max_timeout=int(os.getenv("SANDBOX_MAX_TIMEOUT", "120")),
         sandbox_max_memory_mb=int(os.getenv("SANDBOX_MAX_MEMORY_MB", "2048")),
         sandbox_tmpfs_size=os.getenv("SANDBOX_TMPFS_SIZE", "64m"),
+        terminal_timeout=int(os.getenv("TERMINAL_TIMEOUT", "60")),
+        terminal_audit_log=os.getenv(
+            "TERMINAL_AUDIT_LOG", str(Path.home() / ".darwin" / "terminal_audit.log")
+        ),
+        web_fetch_max_chars=int(os.getenv("WEB_FETCH_MAX_CHARS", "30000")),
         langsmith_tracing=_env_bool("LANGSMITH_TRACING", False),
         langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
         langsmith_agent_id=os.getenv("LANGSMITH_AGENT_ID"),

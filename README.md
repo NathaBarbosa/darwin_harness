@@ -16,11 +16,16 @@ hardness_0.1/
 │   ├── state.py                  # AgentState (messages com add_messages)
 │   ├── tools.py                  # ferramentas expostas ao agente (TOOLS)
 │   ├── sandbox.py                # run_python: executa Python em container Docker isolado
+│   ├── terminal.py               # run_terminal: terminal no host com aprovação humana
+│   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── graph.py                  # build_graph(): grafo ReAct explícito
-│   └── cli.py                    # terminal interativo + streaming
+│   └── cli.py                    # terminal interativo + streaming + aprovação
 └── tests/
     ├── test_graph.py             # testes de fumaça offline (modelo roteirizado)
-    └── test_sandbox.py           # testes da tool run_python (Docker mockado)
+    ├── test_sandbox.py           # testes da tool run_python (Docker mockado)
+    ├── test_terminal.py          # testes do run_terminal (aprovação, timeout, auditoria)
+    ├── test_webfetch.py          # testes das tools de web (urllib mockado)
+    └── test_cli_approval.py      # testes do fluxo de aprovação no CLI
 ```
 
 ## Fluxo do grafo
@@ -143,6 +148,30 @@ SANDBOX_TMPFS_SIZE=64m
 ```
 
 Validação ao vivo de todos os cenários acima: `uv run python scripts/smoke_sandbox.py` (sai com código 1 se algum check falhar).
+
+## Terminal e web
+
+Além da sandbox, o Darwin tem tools para o host e a web (registradas em `TOOLS`):
+
+| Tool | O que faz | Aprovação |
+| --- | --- | --- |
+| `run_terminal(command)` | Comandos de shell no host (instalar pacotes/skills, manipular arquivos) | **y/n por comando**: o grafo pausa (`interrupt`) e o CLI pergunta antes de executar |
+| `web_search(query, max_results?)` | Busca via DuckDuckGo HTML (sem API key) | não requer (read-only) |
+| `web_fetch(url)` | Leitura de página com extração de texto HTML→texto | não requer (read-only) |
+
+Proteções do `run_terminal`: timeout `TERMINAL_TIMEOUT` (padrão 60s, encerra a **árvore** de processos), saída truncada em 20k caracteres, variáveis de ambiente com `API_KEY`/`TOKEN`/`SECRET`/`PASSWORD` não são passadas ao processo filho e cada decisão (aprovado/rejeitado + resultado) vai para o log de auditoria `TERMINAL_AUDIT_LOG` (padrão `~/.darwin/terminal_audit.log`, JSON lines).
+
+> No Windows os comandos rodam em `cmd.exe` (use `dir` em vez de `ls`, etc.). Recusar a aprovação — ou não haver stdin — significa que nada é executado.
+
+`web_fetch`/`web_search` bloqueiam endereços locais/privados/link-local (proteção SSRF, validada em cada redirect) e truncam o texto em `WEB_FETCH_MAX_CHARS` (padrão 30000).
+
+Configuração (`.env`):
+
+```ini
+TERMINAL_TIMEOUT=60
+#TERMINAL_AUDIT_LOG=
+WEB_FETCH_MAX_CHARS=30000
+```
 
 ## Testes
 

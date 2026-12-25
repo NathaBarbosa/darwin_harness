@@ -10,11 +10,14 @@ os.environ["LANGSMITH_TRACING"] = "false"
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.types import Command
 
 from darwin import cli
+from darwin import terminal as terminal_module
 from darwin.cli import build_run_config, run_turn
 from darwin.config import Settings
 from darwin.graph import build_graph
+from darwin.terminal import run_terminal
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -55,6 +58,9 @@ def _settings() -> Settings:
         sandbox_max_timeout=120,
         sandbox_max_memory_mb=2048,
         sandbox_tmpfs_size="64m",
+        terminal_timeout=60,
+        terminal_audit_log=".terminal-audit-test.log",
+        web_fetch_max_chars=30000,
         langsmith_tracing=False,
         langsmith_endpoint="https://aws.api.smith.langchain.com",
         langsmith_agent_id=None,
@@ -143,3 +149,90 @@ def test_configure_output_encoding_tolerates_missing_reconfigure(monkeypatch) ->
     monkeypatch.setattr(cli.sys, "stderr", PlainStream())
 
     cli.configure_output_encoding()  # deve apenas ignorar
+
+
+def _terminal_graph(monkeypatch, tmp_path, responses, execute=None):
+    """Grafo com o run_terminal real (_execute mockado) e modelo roteirizado."""
+    monkeypatch.setenv("TERMINAL_AUDIT_LOG", str(tmp_path / "audit.log"))
+    if execute is None:
+        execute = lambda command, timeout: (0, f"executou: {command}\n")  # noqa: E731
+    monkeypatch.setattr(terminal_module, "_execute", execute)
+    model = ScriptedChatModel(responses=responses)
+    return build_graph(
+        model=model,
+        tools=[run_terminal],
+        system_prompt="Teste.",
+        settings=_settings(),
+    )
+
+
+def test_terminal_approval_roundtrip_with_real_graph(monkeypatch, tmp_path) -> None:
+    """interrupt real + Command(resume=True): executa o comando e o modelo segue."""
+    graph = _terminal_graph(
+        monkeypatch,
+        tmp_path,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_terminal",
+                        "args": {"command": "echo oi"},
+                        "id": "call_t1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="comando executado."),
+        ],
+    )
+    config = {"configurable": {"thread_id": "thread-terminal"}}
+
+    graph.invoke({"messages": [HumanMessage(content="liste")]}, config)
+    snapshot = graph.get_state(config)
+    assert snapshot.interrupts, "grafo deveria pausar para aprovação"
+    assert snapshot.interrupts[0].value["command"] == "echo oi"
+
+    out = graph.invoke(Command(resume=True), config)
+
+    tool_messages = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+    assert any("executou: echo oi" in m.content for m in tool_messages)
+    assert out["messages"][-1].content == "comando executado."
+
+
+def test_terminal_rejection_returns_message_to_model(monkeypatch, tmp_path) -> None:
+    """Command(resume=False): nada executa; o modelo vê a recusa."""
+    executed: list[str] = []
+
+    def fake_execute(command, timeout):
+        executed.append(command)
+        return 0, "x"
+
+    graph = _terminal_graph(
+        monkeypatch,
+        tmp_path,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_terminal",
+                        "args": {"command": "del /q *"},
+                        "id": "call_t2",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="entendido, nao vou executar."),
+        ],
+        execute=fake_execute,
+    )
+    config = {"configurable": {"thread_id": "thread-recusa"}}
+
+    graph.invoke({"messages": [HumanMessage(content="apague tudo")]}, config)
+    out = graph.invoke(Command(resume=False), config)
+
+    assert executed == []  # nenhum comando chegou ao processo
+    tool_messages = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+    assert any("REJEITADO" in m.content for m in tool_messages)
+    assert out["messages"][-1].content == "entendido, nao vou executar."

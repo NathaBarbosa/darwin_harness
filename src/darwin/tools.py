@@ -1,7 +1,8 @@
 """Ferramentas expostas ao agente.
 
-Por enquanto ha apenas uma calculadora de exemplo, para exercitar o ciclo
-ReAct (chamada de ferramenta -> observacao -> resposta final). Novas
+Registro ``TOOLS``: ``calculator`` (aritmética), ``run_python`` (sandbox
+Docker), ``run_terminal`` (terminal no host com aprovação humana por
+comando), ``web_search`` e ``web_fetch`` (web somente leitura). Novas
 ferramentas do dominio do agente devem ser adicionadas aqui e incluidas em
 ``TOOLS``.
 """
@@ -15,6 +16,8 @@ from typing import Callable
 from langchain_core.tools import BaseTool, tool
 
 from .sandbox import run_python
+from .terminal import run_terminal
+from .webfetch import web_fetch, web_search
 
 _BINARY_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -61,4 +64,4 @@ def calculator(expression: str) -> str:
     return str(result)
 
 
-TOOLS: list[BaseTool] = [calculator, run_python]
+TOOLS: list[BaseTool] = [calculator, run_python, run_terminal, web_fetch, web_search]

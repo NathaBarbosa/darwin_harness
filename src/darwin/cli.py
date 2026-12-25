@@ -9,12 +9,14 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tracers.langchain import wait_for_all_tracers
+from langgraph.types import Command
 from langsmith import Client
 
 from .config import Settings, get_settings
 from .graph import build_graph
 
 _REASONING_STYLE = "\033[2m"
+_APPROVAL_STYLE = "\033[1;33m"
 _RESET = "\033[0m"
 
 
@@ -78,23 +80,33 @@ def flush_tracing() -> None:
         pass
 
 
-def run_turn(graph, text: str, config: dict[str, Any], *, show_reasoning: bool = True) -> str:
-    """Executa um turno e imprime a resposta em streaming.
+def prompt_approval(command: str) -> bool:
+    """Pergunta ao usuário (stdin) se o comando de terminal pendente executa."""
+    print()
+    print(f"{_APPROVAL_STYLE}[aprovação] comando do terminal:{_RESET} {command}")
+    while True:
+        try:
+            answer = input("executar? [s/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False  # sem stdin disponível: negar é o padrão seguro
+        if answer in {"s", "sim", "y", "yes"}:
+            return True
+        if answer in {"n", "nao", "no"}:
+            return False
+        print("responda 's' (sim) ou 'n' (não).")
+
+
+def _stream_segment(graph, payload: Any, config: dict[str, Any], *, show_reasoning: bool) -> None:
+    """Imprime em streaming um segmento do turno (nó ``agent``).
 
     Usa ``stream_mode="messages"`` do LangGraph: cada chunk gerado pelo no
     ``agent`` e impresso na hora. O ``reasoning_content`` (habilitado por
     ``enable_thinking``) aparece em tom esmaecido; o restante e a resposta.
-
-    Retorna o texto final do assistente (ultima mensagem do estado).
     """
     reasoning_open = False
     content_started = False
 
-    for chunk, metadata in graph.stream(
-        {"messages": [HumanMessage(content=text)]},
-        config=config,
-        stream_mode="messages",
-    ):
+    for chunk, metadata in graph.stream(payload, config=config, stream_mode="messages"):
         if metadata.get("langgraph_node") != "agent":
             continue
 
@@ -120,9 +132,41 @@ def run_turn(graph, text: str, config: dict[str, Any], *, show_reasoning: bool =
     if reasoning_open or content_started:
         print()
 
-    state = graph.get_state(config)
-    messages = state.values.get("messages", [])
-    return extract_text(messages[-1]) if messages else ""
+
+def run_turn(
+    graph,
+    text: str,
+    config: dict[str, Any],
+    *,
+    show_reasoning: bool = True,
+    prompt=prompt_approval,
+) -> str:
+    """Executa um turno com streaming, tratando interrupts de aprovação.
+
+    Após cada segmento de stream, consulta ``state.interrupts``: havendo
+    aprovação pendente de comando (``run_terminal``), imprime o comando,
+    pergunta via ``prompt`` (y/n) e retoma o grafo com ``Command(resume=...)``
+    até o turno terminar. Retorna o texto final do assistente (ultima
+    mensagem do estado).
+    """
+    payload: Any = {"messages": [HumanMessage(content=text)]}
+    while True:
+        _stream_segment(graph, payload, config, show_reasoning=show_reasoning)
+
+        state = graph.get_state(config)
+        interrupts = tuple(getattr(state, "interrupts", ()) or ())
+        approvals = [
+            item
+            for item in interrupts
+            if isinstance(getattr(item, "value", None), dict)
+            and item.value.get("type") == "terminal_approval"
+        ]
+        if not approvals:
+            messages = state.values.get("messages", [])
+            return extract_text(messages[-1]) if messages else ""
+
+        approved = prompt(str(approvals[0].value.get("command", "")))
+        payload = Command(resume=approved)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
