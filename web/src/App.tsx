@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Spinner, Tabs, TextArea } from "@heroui/react";
+import { Alert, Spinner } from "@heroui/react";
 
 import { ApprovalModal } from "./components/ApprovalModal";
 import { GraphView } from "./components/GraphView";
@@ -13,42 +13,135 @@ import type {
 } from "./types";
 import { parseSse } from "./sse";
 
-/** Mensagem do assistente em construção durante o turno (streaming ao vivo). */
-interface LiveState {
-  content: string;
-  reasoning: string;
-  tool: string | null;
-}
+/**
+ * Partes ao vivo do turno, na ordem em que chegam (estilo timeline do
+ * harness OpenCode Desktop): raciocínio colapsável, chamadas de tool com
+ * status/preview e blocos de texto em streaming.
+ */
+type LivePart =
+  | { kind: "reasoning"; content: string }
+  | {
+      kind: "tool";
+      callId: string;
+      name: string;
+      status: string;
+      inputPreview: string;
+      outputPreview: string;
+    }
+  | { kind: "text"; content: string };
 
-const EMPTY_LIVE: LiveState = { content: "", reasoning: "", tool: null };
+type View = "chat" | "graph" | "trace";
+
+const VIEW_LABELS: Record<View, string> = {
+  chat: "Conversa",
+  graph: "Grafo",
+  trace: "Execução",
+};
 
 function strField(data: Record<string, unknown>, key: string): string | undefined {
   const value = data[key];
   return typeof value === "string" ? value : undefined;
 }
 
+/** Texto completo das partes de texto ao vivo (vira a mensagem no `done`). */
+function liveText(parts: LivePart[]): string {
+  return parts
+    .filter((p): p is Extract<LivePart, { kind: "text" }> => p.kind === "text")
+    .map((p) => p.content)
+    .join("");
+}
+
 export default function App() {
   const [threads, setThreads] = useState<ThreadMeta[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ApiMessage[]>([]);
-  const [live, setLive] = useState<LiveState | null>(null);
-  const liveRef = useRef<LiveState | null>(null);
+  const [parts, setParts] = useState<LivePart[] | null>(null);
+  const partsRef = useRef<LivePart[] | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [approval, setApproval] = useState<ApprovalPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeNode, setActiveNode] = useState<string | null>(null);
   const [traceSteps, setTraceSteps] = useState<TraceStep[]>([]);
+  const [view, setView] = useState<View>("chat");
   const didInit = useRef(false);
+  const timelineRef = useRef<HTMLDivElement>(null);
 
-  function setLiveBoth(next: LiveState | null) {
-    liveRef.current = next;
-    setLive(next);
+  function setPartsBoth(next: LivePart[] | null) {
+    partsRef.current = next;
+    setParts(next);
+  }
+
+  /** Acrescenta texto à última part de texto (cria uma se necessário). */
+  function appendText(delta: string) {
+    const cur = partsRef.current ?? [];
+    const next = [...cur];
+    const last = next[next.length - 1];
+    if (last && last.kind === "text") {
+      next[next.length - 1] = { kind: "text", content: last.content + delta };
+    } else {
+      next.push({ kind: "text", content: delta });
+    }
+    setPartsBoth(next);
+  }
+
+  /** Reasoning acumula numa única part colapsável. */
+  function appendReasoning(delta: string) {
+    const cur = partsRef.current ?? [];
+    const idx = cur.findIndex((p) => p.kind === "reasoning");
+    const next = [...cur];
+    if (idx >= 0 && next[idx].kind === "reasoning") {
+      const part = next[idx] as Extract<LivePart, { kind: "reasoning" }>;
+      next[idx] = { kind: "reasoning", content: part.content + delta };
+    } else {
+      next.push({ kind: "reasoning", content: delta });
+    }
+    setPartsBoth(next);
+  }
+
+  /** Tool start/complete casa por call_id (nova part quando inicia). */
+  function upsertTool(
+    callId: string,
+    name: string,
+    status: string,
+    previews: { input?: string; output?: string },
+  ) {
+    const cur = partsRef.current ?? [];
+    const idx = cur.findIndex((p) => p.kind === "tool" && p.callId === callId);
+    const next = [...cur];
+    if (idx >= 0 && next[idx].kind === "tool") {
+      const part = next[idx] as Extract<LivePart, { kind: "tool" }>;
+      next[idx] = {
+        ...part,
+        status,
+        inputPreview: previews.input ?? part.inputPreview,
+        outputPreview: previews.output ?? part.outputPreview,
+      };
+    } else {
+      next.push({
+        kind: "tool",
+        callId,
+        name,
+        status,
+        inputPreview: previews.input ?? "",
+        outputPreview: previews.output ?? "",
+      });
+    }
+    setPartsBoth(next);
   }
 
   function appendTrace(entry: TraceStep) {
     setTraceSteps((prev) => [...prev, entry]);
   }
+
+  // Auto-scroll da timeline: segue o streaming só quando o usuário está
+  // próximo do fim (não sequestra a leitura ao rolar para cima).
+  useEffect(() => {
+    const el = timelineRef.current;
+    if (!el || view !== "chat") return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }, [parts, messages, busy, view]);
 
   async function refreshThreads(): Promise<ThreadMeta[]> {
     const res = await fetch("/api/threads");
@@ -61,7 +154,7 @@ export default function App() {
   async function selectThread(id: string) {
     setActiveId(id);
     setMessages([]);
-    setLiveBoth(null);
+    setPartsBoth(null);
     setApproval(null);
     setError(null);
     setActiveNode(null);
@@ -115,22 +208,22 @@ export default function App() {
     try {
       for await (const { event, data } of parseSse(res)) {
         if (event === "token") {
-          const cur = liveRef.current ?? EMPTY_LIVE;
-          setLiveBoth({ ...cur, content: cur.content + String(data.text ?? "") });
+          appendText(String(data.text ?? ""));
         } else if (event === "reasoning") {
-          const cur = liveRef.current ?? EMPTY_LIVE;
-          setLiveBoth({ ...cur, reasoning: cur.reasoning + String(data.text ?? "") });
+          appendReasoning(String(data.text ?? ""));
         } else if (event === "tool") {
-          const cur = liveRef.current ?? EMPTY_LIVE;
-          setLiveBoth({
-            ...cur,
-            tool: data.status === "start" ? String(data.name ?? "ferramenta") : null,
+          const status = String(data.status ?? "");
+          const name = String(data.name ?? "ferramenta");
+          const callId = strField(data, "call_id") ?? `${name}-${Date.now()}`;
+          upsertTool(callId, name, status, {
+            input: strField(data, "input_preview"),
+            output: strField(data, "output_preview"),
           });
           appendTrace({
             ts: new Date().toISOString(),
             type: "tool",
-            name: strField(data, "name"),
-            status: strField(data, "status"),
+            name,
+            status,
             call_id: strField(data, "call_id"),
             input_preview: strField(data, "input_preview"),
             output_preview: strField(data, "output_preview"),
@@ -154,16 +247,16 @@ export default function App() {
           setApproval(data as unknown as ApprovalPayload);
         } else if (event === "done") {
           finished = true;
-          const cur = liveRef.current;
-          if (cur && (cur.content || cur.reasoning)) {
-            setMessages((m) => [...m, { role: "ai", content: cur.content }]);
+          const text = liveText(partsRef.current ?? []);
+          if (text) {
+            setMessages((m) => [...m, { role: "ai", content: text }]);
           }
-          setLiveBoth(null);
+          setPartsBoth(null);
           setActiveNode(null);
         } else if (event === "error") {
           finished = true;
           setError(String(data.message ?? "erro no turno"));
-          setLiveBoth(null);
+          setPartsBoth(null);
           setActiveNode(null);
         }
       }
@@ -180,6 +273,7 @@ export default function App() {
     setError(null);
     setBusy(true);
     setMessages((m) => [...m, { role: "human", content: text }]);
+    setPartsBoth([]);
     try {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
@@ -221,119 +315,209 @@ export default function App() {
     }
   }
 
+  const activeMeta = threads.find((t) => t.id === activeId);
+
   return (
-    <div className="flex h-dvh bg-background text-foreground">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-white/10 bg-[var(--darwin-sidebar)]">
-        <div className="flex items-center justify-between border-b border-white/10 p-3">
-          <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--darwin-text)]">
-            <span className="inline-block size-2.5 rounded-full bg-[var(--darwin-accent)] shadow-[0_0_8px_var(--darwin-accent)]" />
+    <div className="flex h-dvh bg-[var(--oc-bg-base)] font-sans text-[var(--oc-text-base)]">
+      {/* --- Sidebar de conversas (harness: sidebar de sessões) --- */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--oc-border)] bg-[var(--oc-bg-base)]">
+        <div className="flex items-center gap-2 px-4 pt-4 pb-2">
+          <span className="inline-block size-2 rounded-full bg-[var(--oc-accent)] shadow-[0_0_10px_var(--oc-accent)]" />
+          <h1 className="text-sm font-semibold tracking-tight text-[var(--oc-text-base)]">
             Darwin
           </h1>
-          <Button size="sm" onPress={() => void newThread()}>
-            Nova
-          </Button>
         </div>
-        <nav className="flex-1 overflow-y-auto overscroll-contain p-2">
-          {threads.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => void selectThread(t.id)}
-              className={`mb-1 block w-full truncate rounded-lg px-3 py-2 text-left text-sm transition-colors ${
-                t.id === activeId
-                  ? "bg-[var(--darwin-surface-2)] font-medium text-[var(--darwin-text)]"
-                  : "text-[var(--darwin-muted)] hover:bg-[var(--darwin-surface)] hover:text-[var(--darwin-text)]"
-              }`}
-              title={t.id}
-            >
-              {t.id.slice(0, 8)} · {t.created_at.slice(5, 16).replace("T", " ")}
-            </button>
-          ))}
+        <div className="px-2 pb-2">
+          <button
+            type="button"
+            onClick={() => void newThread()}
+            className="flex w-full items-center gap-2 rounded-[var(--oc-radius-row)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] px-3 py-2 text-sm text-[var(--oc-text-base)] transition-colors hover:bg-[var(--oc-overlay-hover)]"
+          >
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path
+                d="M7 1.5v11M1.5 7h11"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+            </svg>
+            Nova conversa
+          </button>
+        </div>
+        <div className="px-4 pt-1 pb-1.5 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
+          Conversas
+        </div>
+        <nav className="flex-1 overflow-y-auto overscroll-contain px-2 pb-2">
+          {threads.map((t) => {
+            const active = t.id === activeId;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => void selectThread(t.id)}
+                title={t.id}
+                className={`group relative mb-0.5 block w-full rounded-[var(--oc-radius-row)] px-3 py-2 text-left transition-colors ${
+                  active ? "bg-[var(--oc-layer-02)]" : "hover:bg-[var(--oc-overlay-hover)]"
+                }`}
+              >
+                {active && (
+                  <span className="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--oc-accent)]" />
+                )}
+                <span
+                  className={`block truncate font-mono text-xs ${
+                    active
+                      ? "text-[var(--oc-text-base)]"
+                      : "text-[var(--oc-text-muted)] group-hover:text-[var(--oc-text-base)]"
+                  }`}
+                >
+                  {t.id.slice(0, 8)}
+                </span>
+                <span className="block font-mono text-[10px] text-[var(--oc-text-faint)]">
+                  {t.created_at.slice(5, 16).replace("T", " ")}
+                </span>
+              </button>
+            );
+          })}
         </nav>
       </aside>
 
+      {/* --- Coluna principal: topbar + painel ativo + composer --- */}
       <main className="flex min-w-0 flex-1 flex-col">
-        <Tabs className="flex min-h-0 flex-1 flex-col">
-          <Tabs.ListContainer>
-            <Tabs.List aria-label="Painéis do Darwin">
-              <Tabs.Tab id="chat">
-                Conversa
-                <Tabs.Indicator />
-              </Tabs.Tab>
-              <Tabs.Tab id="graph">
-                Grafo
-                <Tabs.Indicator />
-              </Tabs.Tab>
-              <Tabs.Tab id="trace">
-                Execução
-                <Tabs.Indicator />
-              </Tabs.Tab>
-            </Tabs.List>
-          </Tabs.ListContainer>
-
-          <Tabs.Panel id="chat" className="flex min-h-0 flex-1 flex-col">
-            <div className="flex flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4">
-              {error && (
-                <Alert status="danger">
-                  <Alert.Indicator />
-                  <Alert.Content>
-                    <Alert.Title>Erro</Alert.Title>
-                    <Alert.Description>{error}</Alert.Description>
-                  </Alert.Content>
-                </Alert>
-              )}
-              {!activeId && !busy && (
-                <p className="m-auto text-[var(--darwin-muted)]">Conectando ao Darwin…</p>
-              )}
-              {messages.map((m, i) => (
-                <MessageBubble key={i} message={m} />
-              ))}
-              {live && <LiveBubble live={live} />}
-              {live?.tool && (
-                <p className="flex items-center gap-2 text-sm text-[var(--darwin-muted)]">
-                  <Spinner size="sm" /> usando ferramenta: {live.tool}
-                </p>
-              )}
-              {busy && !live && (
-                <p className="flex items-center gap-2 text-sm text-[var(--darwin-muted)]">
-                  <Spinner size="sm" /> pensando…
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-end gap-2 border-t border-white/10 p-3">
-              <TextArea
-                aria-label="Mensagem para o Darwin"
-                placeholder="Escreva sua mensagem… (Enter envia, Shift+Enter quebra linha)"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendMessage();
-                  }
-                }}
-                rows={2}
-                fullWidth
-                disabled={busy || !activeId}
-              />
-              <Button
-                onPress={() => void sendMessage()}
-                isDisabled={busy || !input.trim() || !activeId}
+        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-[var(--oc-border)] px-3">
+          <div className="min-w-0">
+            <span className="block truncate font-mono text-xs text-[var(--oc-text-base)]">
+              {activeId ? activeId.slice(0, 13) : "—"}
+            </span>
+            {activeMeta && (
+              <span className="block font-mono text-[10px] text-[var(--oc-text-faint)]">
+                {activeMeta.created_at.slice(0, 16).replace("T", " ")}
+              </span>
+            )}
+          </div>
+          <div className="ml-auto flex items-center gap-0.5 rounded-[var(--oc-radius-row)] bg-[var(--oc-layer-01)] p-0.5">
+            {(Object.keys(VIEW_LABELS) as View[]).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setView(v)}
+                className={`rounded-[4px] px-3 py-1 text-xs transition-colors ${
+                  view === v
+                    ? "bg-[var(--oc-layer-03)] font-medium text-[var(--oc-text-base)]"
+                    : "text-[var(--oc-text-muted)] hover:bg-[var(--oc-overlay-hover)] hover:text-[var(--oc-text-base)]"
+                }`}
               >
-                Enviar
-              </Button>
+                {VIEW_LABELS[v]}
+              </button>
+            ))}
+          </div>
+        </header>
+
+        {view === "chat" && (
+          <>
+            <div
+              ref={timelineRef}
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+            >
+              <div className="mx-auto flex w-full max-w-[var(--oc-container-session)] flex-1 flex-col gap-4 px-5 py-5">
+                {error && (
+                  <Alert status="danger">
+                    <Alert.Indicator />
+                    <Alert.Content>
+                      <Alert.Title>Erro</Alert.Title>
+                      <Alert.Description>{error}</Alert.Description>
+                    </Alert.Content>
+                  </Alert>
+                )}
+                {!activeId && !busy && (
+                  <p className="m-auto text-sm text-[var(--oc-text-muted)]">
+                    Conectando ao Darwin…
+                  </p>
+                )}
+                {activeId && messages.length === 0 && !parts && !busy && (
+                  <div className="m-auto max-w-md text-center">
+                    <span className="mx-auto mb-3 inline-block size-2.5 rounded-full bg-[var(--oc-accent)] shadow-[0_0_12px_var(--oc-accent)]" />
+                    <p className="text-sm text-[var(--oc-text-muted)]">
+                      Comece uma conversa. Para pesquisa com fontes, peça assim:{" "}
+                      <button
+                        type="button"
+                        className="font-mono text-xs text-[var(--oc-accent-text)] hover:underline"
+                        onClick={() =>
+                          setInput("pesquise a fundo sobre LangGraph e traga as fontes")
+                        }
+                      >
+                        "pesquise a fundo sobre X…"
+                      </button>
+                    </p>
+                  </div>
+                )}
+                {messages.map((m, i) => (
+                  <MessageRow key={i} message={m} />
+                ))}
+                {parts && parts.length > 0 && <LiveParts parts={parts} />}
+                {busy && (!parts || parts.length === 0) && (
+                  <p className="flex items-center gap-2 text-sm text-[var(--oc-text-faint)]">
+                    <Spinner size="sm" /> pensando…
+                  </p>
+                )}
+              </div>
             </div>
-          </Tabs.Panel>
 
-          <Tabs.Panel id="graph" className="min-h-0 flex-1 overflow-hidden">
+            {/* Composer (harness: painel fixo na base) */}
+            <div className="shrink-0 border-t border-[var(--oc-border)] p-[var(--oc-inset-shell)]">
+              <div className="mx-auto w-full max-w-[var(--oc-container-session)] rounded-[var(--oc-radius-panel)] border border-[var(--oc-border-strong)] bg-[var(--oc-layer-01)] transition-colors focus-within:border-[var(--oc-accent-text)]">
+                <textarea
+                  aria-label="Mensagem para o Darwin"
+                  placeholder="Escreva sua mensagem…"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                  rows={2}
+                  disabled={busy || !activeId}
+                  className="w-full resize-none bg-transparent px-3.5 pt-3 text-sm text-[var(--oc-text-base)] placeholder:text-[var(--oc-text-faint)] outline-none disabled:opacity-50"
+                />
+                <div className="flex items-center justify-between gap-2 px-3 pb-2.5">
+                  <span className="font-mono text-[10px] text-[var(--oc-text-faint)]">
+                    Enter envia · Shift+Enter quebra linha
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Enviar mensagem"
+                    onClick={() => void sendMessage()}
+                    disabled={busy || !input.trim() || !activeId}
+                    className="grid size-8 shrink-0 place-items-center rounded-[var(--oc-radius-row)] bg-[var(--oc-accent)] text-white transition-colors hover:bg-[var(--oc-accent-hover)] disabled:bg-[var(--oc-layer-03)] disabled:text-[var(--oc-text-faint)]"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                      <path
+                        d="M7 11.5v-9M3.5 6L7 2.5 10.5 6"
+                        stroke="currentColor"
+                        strokeWidth="1.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {view === "graph" && (
+          <div className="min-h-0 flex-1 overflow-hidden">
             <GraphView activeNode={activeNode} />
-          </Tabs.Panel>
+          </div>
+        )}
 
-          <Tabs.Panel id="trace" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {view === "trace" && (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <TraceView steps={traceSteps} />
-          </Tabs.Panel>
-        </Tabs>
+          </div>
+        )}
       </main>
 
       <ApprovalModal approval={approval} busy={busy} onDecide={(a) => void decideApproval(a)} />
@@ -341,31 +525,115 @@ export default function App() {
   );
 }
 
-function MessageBubble({ message }: { message: ApiMessage }) {
+/** Linha do transcript: rótulo mono faint + conteúdo (humano em painel). */
+function MessageRow({ message }: { message: ApiMessage }) {
   if (message.role === "human") {
     return (
-      <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-[var(--darwin-user-bg)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-user-fg)]">
-        {message.content}
+      <div>
+        <div className="mb-1 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
+          Você
+        </div>
+        <div className="rounded-[var(--oc-radius-panel)] bg-[var(--oc-layer-01)] px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap text-[var(--oc-text-base)]">
+          {message.content}
+        </div>
       </div>
     );
   }
   return (
-    <div className="max-w-[80%] self-start rounded-2xl rounded-bl-md bg-[var(--darwin-surface)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-text)]">
-      {message.content}
+    <div>
+      <div className="mb-1 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
+        Darwin
+      </div>
+      <div className="text-sm leading-relaxed whitespace-pre-wrap text-[var(--oc-text-base)]">
+        {message.content}
+      </div>
     </div>
   );
 }
 
-function LiveBubble({ live }: { live: LiveState }) {
+/** Partes ao vivo do turno, na ordem: reasoning, tools e texto. */
+function LiveParts({ parts }: { parts: LivePart[] }) {
   return (
-    <div className="max-w-[80%] self-start rounded-2xl rounded-bl-md bg-[var(--darwin-surface)] px-4 py-2 text-sm whitespace-pre-wrap text-[var(--darwin-text)]">
-      {live.reasoning && (
-        <details className="mb-2 text-[var(--darwin-muted)]">
-          <summary className="cursor-pointer text-xs">raciocínio</summary>
-          <p className="mt-1 text-xs whitespace-pre-wrap">{live.reasoning}</p>
-        </details>
+    <>
+      {parts.map((part, i) => {
+        if (part.kind === "reasoning") {
+          return (
+            <details
+              key={i}
+              className="rounded-[var(--oc-radius-row)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] px-3 py-2"
+            >
+              <summary className="cursor-pointer font-mono text-[11px] text-[var(--oc-text-faint)] select-none">
+                raciocínio
+              </summary>
+              <p className="mt-1.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--oc-text-muted)]">
+                {part.content}
+              </p>
+            </details>
+          );
+        }
+        if (part.kind === "tool") {
+          return <ToolRow key={i} part={part} />;
+        }
+        return (
+          <div key={i}>
+            <div className="mb-1 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
+              Darwin
+            </div>
+            <div className="text-sm leading-relaxed whitespace-pre-wrap text-[var(--oc-text-base)]">
+              {part.content || <span className="text-[var(--oc-text-faint)]">…</span>}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** Linha de tool ao vivo: chevron + dot de status + nome mono + preview. */
+function ToolRow({ part }: { part: Extract<LivePart, { kind: "tool" }> }) {
+  const [open, setOpen] = useState(false);
+  const running = part.status === "start";
+  const preview = running ? part.inputPreview : part.outputPreview || part.inputPreview;
+  return (
+    <div className="rounded-[var(--oc-radius-row)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--oc-overlay-hover)]"
+      >
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10 10"
+          fill="none"
+          aria-hidden="true"
+          className={`shrink-0 text-[var(--oc-text-faint)] transition-transform ${open ? "rotate-90" : ""}`}
+        >
+          <path
+            d="M3.5 2l3 3-3 3"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span
+          className={`size-1.5 shrink-0 rounded-full ${
+            running
+              ? "animate-pulse bg-[var(--oc-accent-text)]"
+              : "bg-[var(--oc-success)]"
+          }`}
+        />
+        <span className="truncate font-mono text-xs text-[var(--oc-text-base)]">{part.name}</span>
+        <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+          {running ? "executando…" : "concluído"}
+        </span>
+      </button>
+      {open && preview && (
+        <pre className="mx-2 mb-2 max-h-56 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
+          {preview}
+        </pre>
       )}
-      {live.content || <span className="text-[var(--darwin-muted)]">…</span>}
     </div>
   );
 }

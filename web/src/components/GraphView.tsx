@@ -7,16 +7,16 @@ const NODE_H = 48;
 const GAP_X = 110;
 const GAP_Y = 40;
 
-/** Paleta do grafo (dark estilo Obsidian). */
+/** Paleta do grafo — tokens do tema OpenCode (oc-2 dark). */
 const GRAPH = {
-  edge: "#4a4a4a",
-  nodeFill: "#262626",
-  nodeStroke: "#3d3d3d",
-  nodeText: "#d4d4d4",
-  terminalFill: "#202020",
-  activeFill: "#9d8cff",
-  activeStroke: "#b3a5ff",
-  activeText: "#17141f",
+  edge: "#484848",
+  nodeFill: "#242424", // layer-01
+  nodeStroke: "rgba(255, 255, 255, 0.12)", // border-strong
+  nodeText: "#dbdbdb",
+  terminalFill: "#080808", // bg-deep
+  activeFill: "#3b5cf6", // accent (blue-600)
+  activeStroke: "#a2bcff", // accent-text (blue-400)
+  activeText: "#ffffff",
 } as const;
 
 interface Positioned {
@@ -117,10 +117,10 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
   }, []);
 
   if (error) {
-    return <p className="p-4 text-sm text-[#e06c6c]">Erro ao carregar grafo: {error}</p>;
+    return <p className="p-4 text-sm text-[var(--oc-danger)]">Erro ao carregar grafo: {error}</p>;
   }
   if (!graph) {
-    return <p className="p-4 text-sm text-[var(--darwin-muted)]">Carregando grafo…</p>;
+    return <p className="p-4 text-sm text-[var(--oc-text-muted)]">Carregando grafo…</p>;
   }
 
   const { positions, width, height } = layout(graph);
@@ -188,7 +188,7 @@ export function GraphView({ activeNode }: { activeNode: string | null }) {
           );
         })}
       </svg>
-      <p className="mt-2 text-center text-xs text-[var(--darwin-muted)]">
+      <p className="mt-2 text-center font-mono text-[11px] text-[var(--oc-text-faint)]">
         {activeNode ? `executando: ${activeNode}` : "aresta tracejada = condicional"}
       </p>
     </div>

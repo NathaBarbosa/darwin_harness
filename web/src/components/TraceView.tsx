@@ -8,14 +8,19 @@ function timeOf(ts?: string): string {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString();
 }
 
+/** Tag mono por tipo de passo — cores de estado do tema OpenCode (dark). */
 function TypeTag({ label, tone }: { label: string; tone: "node" | "tool" | "approval" }) {
   const styles: Record<string, string> = {
-    node: "bg-[var(--darwin-surface-2)] text-[var(--darwin-muted)]",
-    tool: "bg-[#3a2f16] text-[#e8c468]",
-    approval: "bg-[#2f2a4d] text-[#c3b6ff]",
+    node: "bg-[var(--oc-layer-03)] text-[var(--oc-text-muted)]",
+    tool: "bg-[#4b4025] text-[#f2cf76]", // warning dark (yellow-1200/500)
+    approval: "bg-[#021945] text-[#7698fd]", // info dark (blue-1200/500)
   };
   return (
-    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${styles[tone]}`}>{label}</span>
+    <span
+      className={`rounded-[var(--oc-radius-row)] px-1.5 py-0.5 font-mono text-[10px] font-medium ${styles[tone]}`}
+    >
+      {label}
+    </span>
   );
 }
 
@@ -24,11 +29,13 @@ function Preview({ title, content }: { title: string; content: string }) {
     <Accordion className="mt-2">
       <Accordion.Item>
         <Accordion.Heading>
-          <Accordion.Trigger className="text-xs text-[var(--darwin-muted)]">{title}</Accordion.Trigger>
+          <Accordion.Trigger className="font-mono text-[11px] text-[var(--oc-text-faint)]">
+            {title}
+          </Accordion.Trigger>
         </Accordion.Heading>
         <Accordion.Panel>
           <Accordion.Body>
-            <pre className="rounded-lg bg-black/25 p-2 text-xs whitespace-pre-wrap text-[#c9c9c9]">
+            <pre className="max-h-64 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
               {content}
             </pre>
           </Accordion.Body>
@@ -45,11 +52,13 @@ function TraceEntry({ step }: { step: TraceStep }) {
     const starting = step.status === "start";
     const preview = starting ? step.input_preview : step.output_preview;
     return (
-      <div className="rounded-xl border border-[var(--darwin-border)] bg-[var(--darwin-surface)] p-3">
-        <div className="flex items-center gap-2 text-sm text-[var(--darwin-text)]">
+      <div className="rounded-[var(--oc-radius-panel)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--oc-text-base)]">
           <TypeTag label={starting ? "tool iniciou" : "tool concluiu"} tone="tool" />
-          <span className="font-medium">{step.name}</span>
-          <span className="ml-auto text-xs text-[var(--darwin-muted)]">{time}</span>
+          <span className="truncate font-mono text-xs font-medium">{step.name}</span>
+          <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+            {time}
+          </span>
         </div>
         {preview ? <Preview title={starting ? "ver entrada" : "ver saída"} content={preview} /> : null}
       </div>
@@ -60,11 +69,13 @@ function TraceEntry({ step }: { step: TraceStep }) {
     const payload = step.payload;
     const target = payload?.command ?? payload?.path ?? "";
     return (
-      <div className="rounded-xl border border-[#3d3560] bg-[#26223a] p-3">
-        <div className="flex items-center gap-2 text-sm text-[var(--darwin-text)]">
+      <div className="rounded-[var(--oc-radius-panel)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--oc-text-base)]">
           <TypeTag label="aprovação" tone="approval" />
-          <span className="font-medium break-all">{target}</span>
-          <span className="ml-auto text-xs text-[var(--darwin-muted)]">{time}</span>
+          <span className="truncate font-mono text-xs font-medium break-all">{target}</span>
+          <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+            {time}
+          </span>
         </div>
       </div>
     );
@@ -72,25 +83,25 @@ function TraceEntry({ step }: { step: TraceStep }) {
 
   // passo de nó
   return (
-    <div className="flex items-center gap-2 px-1 text-xs text-[var(--darwin-muted)]">
+    <div className="flex items-center gap-2 px-1 text-xs text-[var(--oc-text-muted)]">
       <TypeTag label={step.node ?? "?"} tone="node" />
       <span>{step.status === "start" ? "iniciou" : "concluiu"}</span>
-      <span className="ml-auto">{time}</span>
+      <span className="ml-auto font-mono text-[10px] text-[var(--oc-text-faint)]">{time}</span>
     </div>
   );
 }
 
-/** Linha do tempo de execução da thread (passos de nós, tools e aprovações). */
+/** Linha do tempo de execução da thread (harness: painel de steps). */
 export function TraceView({ steps }: { steps: TraceStep[] }) {
   if (steps.length === 0) {
     return (
-      <p className="p-4 text-sm text-[var(--darwin-muted)]">
+      <p className="p-4 text-sm text-[var(--oc-text-muted)]">
         Sem passos ainda — envie uma mensagem para ver a execução ao vivo.
       </p>
     );
   }
   return (
-    <div className="space-y-2 p-4">
+    <div className="mx-auto w-full max-w-[var(--oc-container-session)] space-y-2 p-4">
       {steps.map((step, i) => (
         <TraceEntry key={`${step.seq ?? "live"}-${i}`} step={step} />
       ))}

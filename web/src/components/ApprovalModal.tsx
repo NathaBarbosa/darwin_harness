@@ -47,9 +47,11 @@ export function ApprovalModal({ approval, busy, onDecide }: Props) {
               <Modal.Heading>{title}</Modal.Heading>
             </Modal.Header>
             <Modal.Body>
-              <p className="mb-2 text-sm font-medium break-all">{target}</p>
+              <p className="mb-2 font-mono text-xs font-medium break-all text-[var(--oc-text-base)]">
+                {target}
+              </p>
               {lines.length > 0 && (
-                <pre className="max-h-64 overflow-y-auto overscroll-contain rounded-lg bg-black/25 p-3 text-xs whitespace-pre-wrap text-[#c9c9c9]">
+                <pre className="max-h-64 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
                   {lines.join("\n")}
                 </pre>
               )}

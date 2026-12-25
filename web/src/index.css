@@ -2,11 +2,48 @@
 @import "@heroui/styles";
 
 /* ==========================================================================
-   Tema Darwin — dark no estilo Obsidian (carvão + acento violeta).
-   Sobrescreve as variáveis semânticas do HeroUI v3 (via @heroui/styles) e
-   define a paleta própria do chat (--darwin-*). Trocar de tema = trocar
-   este bloco. O dark é aplicado por class="dark" data-theme="dark" no
-   <html> (ver index.html).
+   Fontes do harness OpenCode Desktop (empacotadas localmente, sem CDN).
+   Inter (UI, variável 100–900) e OpenMono (mono técnico). Licenças em
+   web/public/fonts/ (SIL OFL e OFL). Origem: packages/desktop/assets/fonts
+   do repositório anomalyco/opencode (tema "oc-2" do desktop).
+   ========================================================================== */
+
+@font-face {
+  font-family: "InterVariable";
+  src: url("/fonts/InterVariable.ttf") format("truetype-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("/fonts/OpenMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("/fonts/OpenMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans: "InterVariable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
+  --font-mono: "OpenMono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+/* ==========================================================================
+   Tema OpenCode (oc-2, dark) — tokens extraídos de
+   packages/desktop/apps/desktop/assets/theme.json (anomalyco/opencode).
+   Bloco único: trocar de tema = trocar este bloco (light futuro possível).
+   As variáveis semânticas do HeroUI v3 apontam para os tokens --oc-*.
+   Dark aplicado por class="dark" data-theme="dark" no <html>.
    ========================================================================== */
 
 :root,
@@ -14,79 +51,112 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Base e superfícies (carvão Obsidian) */
-  --background: #1e1e1e;
-  --foreground: #dcdcdc;
-  --surface: #262626;
-  --surface-foreground: #dcdcdc;
-  --overlay: #2a2a2a;
-  --overlay-foreground: #dcdcdc;
-  --default: #2e2e2e;
-  --default-foreground: #dcdcdc;
-  --muted: #949494;
-  --segment: #262626;
-  --segment-foreground: #dcdcdc;
+  /* --- Tokens do harness (tema oc-2, modo dark) --- */
 
-  /* Acento violeta (Obsidian) */
-  --accent: #9d8cff;
-  --accent-foreground: #17141f;
-  --focus: #9d8cff;
-  --link: #b0a3ff;
+  /* Fundos e camadas (grey-1100/1200/1000/900/800/700) */
+  --oc-bg-base: #161616;
+  --oc-bg-deep: #080808;
+  --oc-layer-01: #242424;
+  --oc-layer-02: #2e2e2e;
+  --oc-layer-03: #3a3a3a;
+  --oc-layer-04: #5c5c5c;
 
-  /* Campos de formulário */
-  --field-background: #2a2a2a;
-  --field-foreground: #dcdcdc;
-  --field-placeholder: #7d7d7d;
-  --field-border: #3a3a3a;
+  /* Texto (grey-100/500/600) */
+  --oc-text-base: #fafafa;
+  --oc-text-muted: #aeaeae;
+  --oc-text-faint: #808080;
 
-  /* Bordas e separadores sutis */
-  --border: rgba(255, 255, 255, 0.09);
-  --separator: #333333;
+  /* Acento (blue-600 / blue-400 / blue-500) */
+  --oc-accent: #3b5cf6;
+  --oc-accent-text: #a2bcff;
+  --oc-accent-hover: #7698fd;
 
-  /* Status */
-  --success: #5ecb8f;
-  --success-foreground: #10231a;
-  --warning: #e0b457;
-  --warning-foreground: #241c08;
-  --danger: #e06c6c;
-  --danger-foreground: #2a0f0f;
+  /* Bordas e overlays (alpha-light-10/20/6/10, scrim alpha-dark-60) */
+  --oc-border: rgba(255, 255, 255, 0.06);
+  --oc-border-strong: rgba(255, 255, 255, 0.12);
+  --oc-overlay-hover: rgba(255, 255, 255, 0.06);
+  --oc-overlay-pressed: rgba(255, 255, 255, 0.1);
+  --oc-scrim: rgba(0, 0, 0, 0.6);
+
+  /* Estados (green/yellow/red/blue 500 + 1200 do tema) */
+  --oc-success: #6bd586;
+  --oc-success-bg: #14361d;
+  --oc-warning: #f2cf76;
+  --oc-warning-bg: #4b4025;
+  --oc-danger: #f17471;
+  --oc-danger-bg: #461516;
+  --oc-info: #7698fd;
+  --oc-info-bg: #021945;
+
+  /* Numerais do tema (numbers: radius-panel/row, inset-shell, container-session) */
+  --oc-radius-panel: 10px;
+  --oc-radius-row: 6px;
+  --oc-inset-shell: 8px;
+  --oc-container-session: 744px;
 
   /* Scrollbar discreta */
-  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --scrollbar-track: transparent;
+  --oc-scrollbar-thumb: rgba(255, 255, 255, 0.12);
+  --oc-scrollbar-track: transparent;
+
+  /* --- Variáveis semânticas do HeroUI v3 (mapeadas para os tokens oc) --- */
+
+  --background: var(--oc-bg-base);
+  --foreground: var(--oc-text-base);
+  --surface: var(--oc-layer-01);
+  --surface-foreground: var(--oc-text-base);
+  --overlay: var(--oc-layer-02);
+  --overlay-foreground: var(--oc-text-base);
+  --default: var(--oc-layer-02);
+  --default-foreground: var(--oc-text-base);
+  --muted: var(--oc-text-muted);
+  --segment: var(--oc-layer-01);
+  --segment-foreground: var(--oc-text-base);
+
+  --accent: var(--oc-accent);
+  --accent-foreground: #ffffff;
+  --focus: var(--oc-accent-text);
+  --link: var(--oc-accent-text);
+
+  --field-background: var(--oc-bg-base);
+  --field-foreground: var(--oc-text-base);
+  --field-placeholder: var(--oc-text-faint);
+  --field-border: var(--oc-border-strong);
+
+  --border: var(--oc-border);
+  --separator: var(--oc-layer-01);
+
+  --success: var(--oc-success);
+  --success-foreground: var(--oc-success-bg);
+  --warning: var(--oc-warning);
+  --warning-foreground: var(--oc-warning-bg);
+  --danger: var(--oc-danger);
+  --danger-foreground: var(--oc-danger-bg);
+
+  --scrollbar-thumb: var(--oc-scrollbar-thumb);
+  --scrollbar-track: var(--oc-scrollbar-track);
   --scrollbar-width: thin;
 
-  /* Sombras suaves para dark */
-  --surface-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04);
-  --overlay-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
-  --field-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
-
-  /* Paleta própria do chat */
-  --darwin-bg: #1e1e1e;
-  --darwin-sidebar: #232323;
-  --darwin-surface: #262626;
-  --darwin-surface-2: #303030;
-  --darwin-border: #383838;
-  --darwin-text: #dcdcdc;
-  --darwin-muted: #949494;
-  --darwin-accent: #9d8cff;
-  --darwin-accent-strong: #b3a5ff;
-  --darwin-user-bg: #3d3560;
-  --darwin-user-fg: #efecff;
+  --surface-shadow: 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --overlay-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --field-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 
 html,
 body {
-  background: var(--darwin-bg);
+  background: var(--oc-bg-base);
   -webkit-font-smoothing: antialiased;
 }
 
-/* --- Acabamento (task 3.1) --------------------------------------------- */
+body {
+  font-family: var(--font-sans);
+}
+
+/* --- Acabamento (herdado do ui-obsidian-theme, com o acento do harness) --- */
 
 /* Scrollbar fina e discreta (Firefox + WebKit) */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-color: var(--oc-scrollbar-thumb) var(--oc-scrollbar-track);
 }
 
 *::-webkit-scrollbar {
@@ -99,26 +169,26 @@ body {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
+  background: var(--oc-scrollbar-thumb);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.2);
   background-clip: content-box;
 }
 
 /* Seleção de texto com o acento do tema */
 ::selection {
-  background: color-mix(in srgb, var(--darwin-accent) 32%, transparent);
-  color: var(--darwin-text);
+  background: color-mix(in srgb, var(--oc-accent-text) 30%, transparent);
+  color: var(--oc-text-base);
 }
 
 /* Foco visível para navegação por teclado (anel no acento) */
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--oc-accent-text);
   outline-offset: 2px;
 }
 
