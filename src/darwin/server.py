@@ -23,6 +23,7 @@ import os
 import queue
 import threading
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -42,6 +43,8 @@ from .graph import build_graph
 APPROVAL_TYPES = {"terminal_approval", "file_approval"}
 DEFAULT_WEB_PORT = 8000
 VITE_DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+TRACE_MAX_STEPS = 500
+PREVIEW_CHARS = 500
 
 
 class ChatRequest(BaseModel):
@@ -96,54 +99,144 @@ class ThreadStore:
         return thread_id in self._threads
 
 
-def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tuple[str, dict]]") -> None:
-    """Consome ``graph.stream`` (síncrono) empurrando ``(evento, dados)`` na fila.
+def _preview(value: Any, limit: int = PREVIEW_CHARS) -> str:
+    """Preview truncado de um valor (string ou serializável) para eventos/trace."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > limit:
+        return text[:limit] + "…"
+    return text
 
-    Roda em thread de fundo: tokens/reasoning do nó ``agent`` viram eventos
-    ``token``/``reasoning``; chunks do nó ``tools`` viram ``tool`` (start pelo
-    ``tool_calls`` do agente, deduplicado por id; end pela ``ToolMessage``).
-    Exceções viram evento ``error`` (o stream encerra limpo, sem traceback nu).
+
+class TraceStore:
+    """Trace de execução por thread (em memória; deque acotada por thread).
+
+    Sob estouro do limite, os passos mais antigos são descartados e o
+    registro segue funcionando (spec "Log acotado").
     """
-    seen_calls: set[str] = set()
+
+    def __init__(self, maxlen: int = TRACE_MAX_STEPS) -> None:
+        self._traces: dict[str, deque] = {}
+        self._counters: dict[str, int] = {}
+        self._maxlen = maxlen
+
+    def record(self, thread_id: str, event: str, data: dict) -> None:
+        trace = self._traces.setdefault(thread_id, deque(maxlen=self._maxlen))
+        seq = self._counters[thread_id] = self._counters.get(thread_id, 0) + 1
+        trace.append(
+            {
+                "seq": seq,
+                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "type": event,
+                **data,
+            }
+        )
+
+    def get(self, thread_id: str) -> list[dict]:
+        return list(self._traces.get(thread_id, ()))
+
+
+def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tuple[str, dict]]") -> None:
+    """Consome o grafo em multi-modo (``messages`` + ``updates``) na fila.
+
+    Roda em thread de fundo:
+
+    - ``messages``: tokens/reasoning do nó ``agent`` e ``step`` (start) em
+      transições de nó (deduplicado por visita);
+    - ``updates``: deltas de superpasso → ``step`` (complete), ``tool`` start
+      (com preview dos argumentos) e ``tool`` end (com preview do resultado,
+      casado por ``tool_call_id``);
+    - exceções viram evento ``error`` (o stream encerra limpo, sem traceback
+      nu); falhas de captura de metadados nunca derrubam o stream.
+    """
+    current_node: str | None = None
+    call_names: dict[str, str] = {}  # tool_call_id -> name (casa start/end)
     try:
-        for chunk, metadata in graph.stream(payload, config=config, stream_mode="messages"):
-            node = metadata.get("langgraph_node")
-            if node == "agent":
-                reasoning = (getattr(chunk, "additional_kwargs", None) or {}).get("reasoning_content")
-                if reasoning:
-                    out.put(("reasoning", {"text": reasoning}))
-                text = getattr(chunk, "text", None)
-                if not isinstance(text, str):
-                    content = getattr(chunk, "content", "")
-                    text = content if isinstance(content, str) else ""
-                if text:
-                    out.put(("token", {"text": text}))
-                for call in getattr(chunk, "tool_calls", None) or []:
-                    key = str(call.get("id") or call.get("name") or "")
-                    if key and key not in seen_calls:
-                        seen_calls.add(key)
-                        out.put(("tool", {"status": "start", "name": str(call.get("name", ""))}))
-            elif node == "tools":
-                call_id = str(getattr(chunk, "tool_call_id", "") or "")
-                if call_id in seen_calls:
-                    seen_calls.discard(call_id)
-                out.put(("tool", {"status": "end", "name": str(getattr(chunk, "name", "") or "")}))
+        for mode, chunk in graph.stream(payload, config=config, stream_mode=["messages", "updates"]):
+            if mode == "messages":
+                message, metadata = chunk
+                node = metadata.get("langgraph_node")
+                if node and node != current_node:
+                    current_node = node
+                    out.put(("step", {"node": node, "status": "start"}))
+                if node == "agent":
+                    reasoning = (getattr(message, "additional_kwargs", None) or {}).get("reasoning_content")
+                    if reasoning:
+                        out.put(("reasoning", {"text": reasoning}))
+                    text = getattr(message, "text", None)
+                    if not isinstance(text, str):
+                        content = getattr(message, "content", "")
+                        text = content if isinstance(content, str) else ""
+                    if text:
+                        out.put(("token", {"text": text}))
+            elif mode == "updates":
+                for node_name, delta in (chunk or {}).items():
+                    if node_name == "__interrupt__":
+                        # interrupts chegam como chunk especial no multi-modo;
+                        # a decisão de aprovação é tratada pós-stream via estado
+                        continue
+                    if not isinstance(delta, dict):
+                        continue
+                    out.put(("step", {"node": node_name, "status": "complete"}))
+                    for message in delta.get("messages") or []:
+                        for call in getattr(message, "tool_calls", None) or []:
+                            call_id = str(call.get("id") or call.get("name") or "")
+                            name = str(call.get("name", ""))
+                            if call_id:
+                                call_names[call_id] = name
+                            out.put(
+                                (
+                                    "tool",
+                                    {
+                                        "status": "start",
+                                        "name": name,
+                                        "call_id": call_id,
+                                        "input_preview": _preview(call.get("args") or {}),
+                                    },
+                                )
+                            )
+                        if getattr(message, "type", "") == "tool":
+                            call_id = str(getattr(message, "tool_call_id", "") or "")
+                            name = call_names.pop(call_id, str(getattr(message, "name", "") or ""))
+                            out.put(
+                                (
+                                    "tool",
+                                    {
+                                        "status": "end",
+                                        "name": name,
+                                        "call_id": call_id,
+                                        "output_preview": _preview(getattr(message, "content", "")),
+                                    },
+                                )
+                            )
     except Exception as exc:  # falha de modelo/infra: error event, stream limpo
         out.put(("error", {"message": f"{type(exc).__name__}: {exc}"}))
     finally:
         out.put(("__end__", {}))
 
 
-async def _event_stream(graph: Any, config: dict, payload: Any) -> AsyncIterator[str]:
+async def _event_stream(
+    graph: Any,
+    config: dict,
+    payload: Any,
+    trace: TraceStore | None = None,
+    thread_id: str | None = None,
+) -> AsyncIterator[str]:
     """Ponte sync→async: drena a fila do consumidor e formata eventos SSE.
 
     Ao fim: erro observado encerra sem ``done``; interrupt de aprovação
     pendente vira evento ``approval``; caso contrário, ``done`` com o texto
-    final (última mensagem do estado).
+    final (última mensagem do estado). Com ``trace``/``thread_id``, os
+    eventos ``step``/``tool``/``approval`` são registrados no trace da
+    thread (mesmo ponto da emissão SSE).
     """
     out: queue.Queue = queue.Queue()
     worker = threading.Thread(target=_consume_stream, args=(graph, payload, config, out), daemon=True)
     worker.start()
+
+    def _record(event: str, data: dict) -> None:
+        if trace is not None and thread_id is not None and event in {"step", "tool", "approval"}:
+            trace.record(thread_id, event, data)
+
     saw_error = False
     while True:
         try:
@@ -157,6 +250,7 @@ async def _event_stream(graph: Any, config: dict, payload: Any) -> AsyncIterator
             break
         if event == "error":
             saw_error = True
+        _record(event, data)
         yield _sse(event, data)
 
     if saw_error:
@@ -164,6 +258,9 @@ async def _event_stream(graph: Any, config: dict, payload: Any) -> AsyncIterator
     state = graph.get_state(config)
     approvals = _pending_approvals(state)
     if approvals:
+        # payload aninhado: o campo `type` do interrupt (terminal/file_approval)
+        # não pode sobrescrever o `type` do registro de trace ("approval")
+        _record("approval", {"payload": approvals[0]})
         yield _sse("approval", approvals[0])
     else:
         messages = state.values.get("messages", []) if state.values else []
@@ -182,6 +279,7 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
     if graph is None:
         graph = build_graph(settings=settings)
     store = ThreadStore()
+    trace_store = TraceStore()
 
     app = FastAPI(
         title="Darwin",
@@ -203,6 +301,17 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
         if not store.has(thread_id):
             raise HTTPException(status_code=404, detail="thread não encontrada")
 
+    @app.get("/api/graph")
+    def get_graph_structure() -> dict:
+        """Estrutura do grafo compilado (nós/arestas) para visualização na UI."""
+        graph_data = graph.get_graph()
+        nodes = [{"id": n.id, "name": str(getattr(n, "name", "") or n.id)} for n in graph_data.nodes.values()]
+        edges = [
+            {"source": e.source, "target": e.target, "conditional": bool(getattr(e, "conditional", False))}
+            for e in graph_data.edges
+        ]
+        return {"nodes": nodes, "edges": edges}
+
     @app.post("/api/threads")
     def create_thread() -> dict:
         return {"id": store.create()}
@@ -222,13 +331,24 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
             "pending_approval": approvals[0] if approvals else None,
         }
 
+    @app.get("/api/threads/{thread_id}/trace")
+    def get_trace(thread_id: str) -> dict:
+        _require_thread(thread_id)
+        return {"steps": trace_store.get(thread_id)}
+
     @app.post("/api/threads/{thread_id}/messages")
     def chat(thread_id: str, request: ChatRequest) -> StreamingResponse:
         _require_thread(thread_id)
         if _pending_approvals(graph.get_state(_config(thread_id))):
             raise HTTPException(status_code=409, detail="turno aguardando aprovação pendente")
         return StreamingResponse(
-            _event_stream(graph, _config(thread_id), {"messages": [HumanMessage(content=request.message)]}),
+            _event_stream(
+                graph,
+                _config(thread_id),
+                {"messages": [HumanMessage(content=request.message)]},
+                trace_store,
+                thread_id,
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -239,7 +359,13 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
         if not _pending_approvals(graph.get_state(_config(thread_id))):
             raise HTTPException(status_code=409, detail="nenhuma aprovação pendente nesta thread")
         return StreamingResponse(
-            _event_stream(graph, _config(thread_id), Command(resume=request.approved)),
+            _event_stream(
+                graph,
+                _config(thread_id),
+                Command(resume=request.approved),
+                trace_store,
+                thread_id,
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

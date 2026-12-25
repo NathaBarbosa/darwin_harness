@@ -19,7 +19,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from darwin import terminal as terminal_module
 from darwin.config import Settings
 from darwin.graph import build_graph
-from darwin.server import create_app
+from darwin.server import TraceStore, create_app
 from darwin.tools import run_terminal, write_file
 
 
@@ -375,3 +375,108 @@ def test_file_approval_rejected_no_file(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
     assert [e for e, _ in resumed][-1] == "done"
     assert not (tmp_path / "proj" / "nota.txt").exists()
+
+
+# --------------------------------------------------------------------------
+# Observabilidade: grafo, eventos de execução e trace (web-observability)
+# --------------------------------------------------------------------------
+
+
+def test_graph_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # tools=[run_terminal] para o grafo ter o nó `tools` (sem tools o grafo é agent→END)
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="ok")], tools=[run_terminal])
+
+    data = client.get("/api/graph").json()
+
+    node_ids = {n["id"] for n in data["nodes"]}
+    assert {"agent", "tools", "__start__", "__end__"} <= node_ids
+    assert all({"id", "name"} <= set(n) for n in data["nodes"])
+    assert any(e["conditional"] for e in data["edges"])  # condicional do ReAct
+    assert all({"source", "target", "conditional"} <= set(e) for e in data["edges"])
+
+
+def test_step_events_during_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="ok")])
+    thread_id = _new_thread(client)
+
+    events = _sse_events(client, "POST", f"/api/threads/{thread_id}/messages", json={"message": "oi"})
+
+    steps = [d for e, d in events if e == "step"]
+    assert any(s["node"] == "agent" and s["status"] == "start" for s in steps)
+    assert any(s["node"] == "agent" and s["status"] == "complete" for s in steps)
+    assert [e for e, _ in events][-1] == "done"  # eventos legados preservados
+
+
+def test_tool_events_with_previews(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(terminal_module, "_execute", lambda command, timeout: (0, "listado\n"))
+    client = _client(
+        monkeypatch,
+        tmp_path,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "run_terminal", "args": {"command": "dir"}, "id": "c1", "type": "tool_call"}],
+            ),
+            AIMessage(content="feito."),
+        ],
+        tools=[run_terminal],
+    )
+    thread_id = _new_thread(client)
+
+    events = _sse_events(client, "POST", f"/api/threads/{thread_id}/messages", json={"message": "liste"})
+    start = next(d for e, d in events if e == "tool" and d.get("status") == "start")
+    assert start["name"] == "run_terminal"
+    assert "dir" in start["input_preview"]
+
+    resumed = _sse_events(client, "POST", f"/api/threads/{thread_id}/approval", json={"approved": True})
+    end = next(d for e, d in resumed if e == "tool" and d.get("status") == "end")
+    assert end["name"] == "run_terminal"
+    assert "listado" in end["output_preview"]
+
+
+def test_trace_endpoint_after_tool_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(terminal_module, "_execute", lambda command, timeout: (0, "listado\n"))
+    client = _client(
+        monkeypatch,
+        tmp_path,
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "run_terminal", "args": {"command": "dir"}, "id": "c1", "type": "tool_call"}],
+            ),
+            AIMessage(content="feito."),
+        ],
+        tools=[run_terminal],
+    )
+    thread_id = _new_thread(client)
+
+    _sse_events(client, "POST", f"/api/threads/{thread_id}/messages", json={"message": "liste"})
+    _sse_events(client, "POST", f"/api/threads/{thread_id}/approval", json={"approved": True})
+
+    steps = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+
+    types = [s["type"] for s in steps]
+    assert "step" in types and "tool" in types
+    tool_start = next(s for s in steps if s["type"] == "tool" and s.get("status") == "start")
+    assert tool_start["name"] == "run_terminal"
+    assert all("seq" in s and "ts" in s for s in steps)
+    seqs = [s["seq"] for s in steps]
+    assert seqs == sorted(seqs)
+
+
+def test_trace_unknown_thread_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client = _client(monkeypatch, tmp_path, [AIMessage(content="ok")])
+
+    assert client.get("/api/threads/nao-existe/trace").status_code == 404
+
+
+def test_trace_store_is_bounded() -> None:
+    store = TraceStore(maxlen=2)
+    for i in range(5):
+        store.record("t", "step", {"node": f"n{i}"})
+
+    steps = store.get("t")
+
+    assert len(steps) == 2
+    assert [s["node"] for s in steps] == ["n3", "n4"]
+    assert [s["seq"] for s in steps] == [4, 5]

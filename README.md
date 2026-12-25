@@ -221,11 +221,17 @@ Bind em `127.0.0.1` (porta `DARWIN_WEB_PORT`, padrão 8000), sem auth — uso lo
 | --- | --- |
 | `POST /api/threads` · `GET /api/threads` | criar / listar threads |
 | `GET /api/threads/{id}/messages` | histórico + `pending_approval` |
-| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `approval`, `done`, `error`) |
+| `GET /api/threads/{id}/trace` | trace da thread (passos de nós/tools/aprovações, log acotado) |
+| `GET /api/graph` | estrutura do grafo (nós/arestas, condicionais marcadas) |
+| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `step`, `approval`, `done`, `error`) |
 | `POST /api/threads/{id}/approval` | retomar turno HITL (`{"approved": bool}`); 409 sem pendência |
 | `/` | frontend buildado (`web/dist`, quando existir) |
 
 Aprovações HITL (terminal e escrita/edição de arquivos) abrem **modal com preview** na UI; ao recarregar a thread, pendências são reabertas via `pending_approval`.
+
+**Painéis** (abas): **Conversa** (chat com streaming), **Grafo** (visualização SVG própria do grafo do agente — arestas condicionais tracejadas, nó ativo destacado ao vivo) e **Execução** (linha do tempo de passos com previews expansíveis de argumentos/resultados das tools).
+
+A observabilidade é **autônoma**: grafo, eventos ao vivo e trace por thread saem do próprio Darwin — o LangSmith segue opcional (`LANGSMITH_TRACING`), não é mais necessário para ver o que o agente está fazendo.
 
 **Dev do frontend** (hot reload; requer `web` ativo em outro terminal):
 

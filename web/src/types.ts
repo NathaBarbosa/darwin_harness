@@ -23,3 +23,23 @@ export interface HistoryResponse {
   messages: Array<{ role: string; content: string; name?: string }>;
   pending_approval: ApprovalPayload | null;
 }
+
+/** Passo de trace de execução (GET /api/threads/{id}/trace + eventos ao vivo). */
+export interface TraceStep {
+  seq?: number;
+  ts?: string;
+  type: string;
+  node?: string;
+  status?: string;
+  name?: string;
+  call_id?: string;
+  input_preview?: string;
+  output_preview?: string;
+  payload?: ApprovalPayload;
+}
+
+/** Estrutura do grafo (GET /api/graph). */
+export interface GraphData {
+  nodes: Array<{ id: string; name: string }>;
+  edges: Array<{ source: string; target: string; conditional: boolean }>;
+}
