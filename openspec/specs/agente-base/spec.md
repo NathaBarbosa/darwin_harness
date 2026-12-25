@@ -66,26 +66,6 @@ A ferramenta `calculator` SHALL avaliar expressões aritméticas de forma segura
 - **WHEN** a expressão contém sintaxe inválida, divisão por zero ou construção não aritmética
 - **THEN** a ferramenta retorna mensagem de erro descritiva, sem lançar exceção para o grafo
 
-### Requirement: Sandbox de execução de Python
-
-A ferramenta `run_python` SHALL executar código Python arbitrário em container Docker isolado, com: sem rede (`--network none`), filesystem raiz somente leitura (`--read-only` + `--tmpfs /tmp`), limites de recursos (`SANDBOX_MEMORY`, `SANDBOX_CPUS`, `SANDBOX_PIDS_LIMIT`), timeout (`SANDBOX_TIMEOUT`, encerrando a execução ao exceder) e workspace efêmero montado em `/workspace` somente leitura. A saída SHALL ser limitada a `MAX_OUTPUT_CHARS` caracteres com aviso de truncamento.
-
-#### Scenario: Execução bem-sucedida
-- **WHEN** o código executa dentro do timeout e retorna código de saída zero
-- **THEN** a ferramenta retorna `[sandbox: ok]` seguido de stdout+stderr
-
-#### Scenario: Timeout excedido
-- **WHEN** a execução ultrapassa `SANDBOX_TIMEOUT` segundos
-- **THEN** o processo é interrompido e a ferramenta retorna mensagem de erro informando o timeout
-
-#### Scenario: Docker indisponível
-- **WHEN** o Docker não está no PATH do sistema
-- **THEN** a ferramenta retorna mensagem de erro orientando instalar e iniciar o Docker, sem executar nada
-
-#### Scenario: Saída grande
-- **WHEN** a saída combinada excede `MAX_OUTPUT_CHARS` (20.000)
-- **THEN** a saída é cortada e um aviso informa o tamanho total
-
 ### Requirement: CLI interativo
 
 O sistema SHALL prover uma CLI (`uv run darwin`) com conversa interativa em terminal, streaming via `stream_mode="messages"`, impressão do `reasoning_content` em tom esmaecido (quando presente), e flags: `--thread-id` (continuar conversa), `--query` (pergunta única e encerrar), `--no-reasoning` (ocultar raciocínio) e `--graph` (imprimir o grafo em Mermaid/ASCII sem chamar o modelo). Os comandos de saída `/sair`, `/exit` e `/quit` SHALL encerrar a sessão.
