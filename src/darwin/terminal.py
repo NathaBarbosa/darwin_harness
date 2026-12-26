@@ -45,7 +45,7 @@ def _truncate(text: str) -> str:
     return text[:MAX_OUTPUT_CHARS] + f"\n... [saida truncada: {len(text)} caracteres no total]"
 
 
-def _child_env() -> dict[str, str]:
+def child_env() -> dict[str, str]:
     """Ambiente do processo filho, sem variaveis que parecam segredos."""
     return {
         key: value
@@ -54,7 +54,7 @@ def _child_env() -> dict[str, str]:
     }
 
 
-def _kill_tree(pid: int) -> None:
+def kill_tree(pid: int) -> None:
     """Encerra a árvore de processos do comando (best-effort)."""
     try:
         if os.name == "nt":
@@ -69,12 +69,16 @@ def _kill_tree(pid: int) -> None:
         pass
 
 
-def _execute(command: str, timeout: int) -> tuple[int | None, str]:
+def execute_command(command: str, timeout: int, cwd: Path | str | None = None) -> tuple[int | None, str]:
     """Executa o comando em grupo de processo novo; devolve ``(código, saída)``.
 
-    ``código`` é ``None`` quando o timeout foi atingido (árvore já morta).
+    ``cwd`` opcional roda o comando em outro diretório (ex.: worktree da
+    validação); ``None`` mantém o diretório do processo atual. ``código`` é
+    ``None`` quando o timeout foi atingido (árvore já morta).
     """
     popen_kwargs: dict = {}
+    if cwd is not None:
+        popen_kwargs["cwd"] = str(cwd)
     if os.name == "nt":
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -87,34 +91,64 @@ def _execute(command: str, timeout: int) -> tuple[int | None, str]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=_child_env(),
+        env=child_env(),
         **popen_kwargs,
     )
     try:
         output, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _kill_tree(proc.pid)
+        kill_tree(proc.pid)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.communicate(timeout=10)
         return None, ""
     return proc.returncode, output or ""
 
 
-def _audit(settings, command: str, decision: str, result: str | int) -> None:
+def audit_command(
+    settings,
+    command: str,
+    decision: str,
+    result: str | int,
+    *,
+    surface: str = "terminal",
+    run_id: str | None = None,
+) -> None:
     """Acrescenta uma linha JSON ao log de auditoria (best-effort)."""
     try:
         path = Path(settings.terminal_audit_log).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
-        entry = {
+        entry: dict[str, object] = {
             "ts": datetime.now(UTC).isoformat(timespec="seconds"),
             "command": command,
             "decision": decision,
             "result": result,
         }
+        if surface != "terminal":
+            entry["surface"] = surface
+        if run_id is not None:
+            entry["run_id"] = run_id
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def _execute(
+    command: str, timeout: int, cwd: Path | str | None = None
+) -> tuple[int | None, str]:
+    """Alias histórico de :func:`execute_command` (mantém monkeypatch em testes).
+
+    ``run_terminal`` resolve ``_execute`` pelo módulo em tempo de chamada para
+    que testes legados que substituem ``terminal._execute`` continuem
+    interceptando a execução sem afetar ``execute_command``.
+    """
+    return execute_command(command, timeout, cwd=cwd)
+
+
+# Aliases privados mantidos para compatibilidade com testes/código existentes.
+_child_env = child_env
+_kill_tree = kill_tree
+_audit = audit_command
 
 
 @tool
@@ -135,7 +169,7 @@ def run_terminal(command: str) -> str:
 
     decision = interrupt({"type": "terminal_approval", "command": command})
     if not decision:
-        _audit(settings, command, "rejeitado", "rejeitado_pelo_usuario")
+        audit_command(settings, command, "rejeitado", "rejeitado_pelo_usuario")
         return (
             "Comando de terminal REJEITADO pelo usuario. Nao repita o mesmo "
             "comando; explique a situacao ou pergunte ao usuario como prosseguir."
@@ -143,14 +177,20 @@ def run_terminal(command: str) -> str:
 
     returncode, output = _execute(command, settings.terminal_timeout)
     if returncode is None:
-        _audit(settings, command, "aprovado", "timeout")
+        audit_command(settings, command, "aprovado", "timeout")
         return f"Erro: comando excedeu o timeout de {settings.terminal_timeout}s e foi interrompido."
 
-    _audit(settings, command, "aprovado", returncode)
+    audit_command(settings, command, "aprovado", returncode)
     status = "ok" if returncode == 0 else f"falhou (exit code {returncode})"
     if not output.strip():
         return f"[terminal: {status}]"
     return _truncate(f"[terminal: {status}]\n{output}")
 
 
-__all__ = ["run_terminal"]
+__all__ = [
+    "audit_command",
+    "child_env",
+    "execute_command",
+    "kill_tree",
+    "run_terminal",
+]

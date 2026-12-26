@@ -4,8 +4,9 @@ Estrutura:
 
     START -> router --(tarefa de pesquisa?)--> deep_research_run -> END
               \\--(tarefa composta?)--> orchestrator_run -> END
-               \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
-                        \\--(não tem)--------------------------> END
+               \\--(validação git?)--> validation_run -> END
+                \\--(resto)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
+                         \\--(não tem)--------------------------> END
 
 - no ``router``: triagem da última mensagem human
   (:func:`~darwin.router.triage_task`) e grava a rota e o motivo no estado
@@ -20,6 +21,10 @@ Estrutura:
 - ``orchestrator_run``: subgrafo orquestrador (registro
   ``SUBGRAPH_REGISTRY``) — planeja, despacha subtarefas em paralelo e
   responde o turno com a síntese;
+- ``validation_run``: subgrafo de validação inteligente em worktrees (registro
+  ``SUBGRAPH_REGISTRY``) — valida uma implementação git contra requisitos,
+  podendo pausar no gate ``validation_approval`` e respondendo com o
+  relatório;
 - a aresta condicional do ``agent`` usa ``tools_condition``: se a última
   mensagem do agente contém ``tool_calls`` vai para ``tools``; caso
   contrário, ``END``.
@@ -45,12 +50,14 @@ from .research import build_research_node
 from .router import AGENT_ROUTE, triage_task
 from .state import AgentState
 from .tools import TOOLS
+from .validation import build_validation_graph
 
 # Registro de subgrafos por tarefa (design D3 do task-router): nome da rota
 # -> fábrica do nó. Novos subgrafos plugam aqui sem alterar o roteamento.
 SUBGRAPH_REGISTRY: dict[str, Callable[..., Any]] = {
     "deep_research": build_research_node,
     "orchestrator": build_orchestrator_node,
+    "validation": build_validation_graph,
 }
 
 
@@ -117,7 +124,9 @@ def build_graph(
     subgraph_nodes: dict[str, str] = {}
     for name, factory in SUBGRAPH_REGISTRY.items():
         node_name = f"{name}_run"
-        builder.add_node(node_name, factory(settings=settings, model=research_model))
+        # Subgrafos usam o modelo dedicado de testes quando fornecido; senão o
+        # próprio modelo principal (evita segundo build_llm e viabiliza DI).
+        builder.add_node(node_name, factory(settings=settings, model=research_model or model))
         subgraph_nodes[name] = node_name
 
     builder.add_edge(START, "router")

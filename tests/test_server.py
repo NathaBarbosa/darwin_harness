@@ -7,6 +7,10 @@ import os
 os.environ["LANGSMITH_TRACING"] = "false"
 
 import json
+import os
+import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -411,6 +415,7 @@ def test_graph_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     node_ids = {n["id"] for n in data["nodes"]}
     assert {"agent", "tools", "__start__", "__end__"} <= node_ids
     assert "orchestrator_run" in node_ids
+    assert "validation_run" in node_ids
     assert all({"id", "name"} <= set(n) for n in data["nodes"])
     assert any(e["conditional"] for e in data["edges"])  # condicional do ReAct
     assert all({"source", "target", "conditional"} <= set(e) for e in data["edges"])
@@ -717,3 +722,343 @@ def test_subtask_events_stream_and_trace(monkeypatch: pytest.MonkeyPatch, tmp_pa
         ("t1", "complete"),
     ]
     assert all("seq" in s and "ts" in s for s in subtask_steps)
+
+
+# --------------------------------------------------------------------------
+# Validação em worktrees: eventos validation e approval validation_approval
+# --------------------------------------------------------------------------
+
+
+def _init_validation_repo(tmp_path: Path) -> dict[str, str]:
+    if shutil.which("git") is None:
+        pytest.skip("git indisponível")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"git {' '.join(args)} falhou: {proc.stderr or proc.stdout}")
+        return proc.stdout.strip()
+
+    git("init")
+    git("config", "user.name", "Teste")
+    git("config", "user.email", "teste@example.com")
+    git("config", "commit.gpgsign", "false")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("branch", "-M", "main")
+    base_sha = git("rev-parse", "HEAD")
+    git("checkout", "-b", "feature/x")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("def soma(a, b):\n    return a + b\n", encoding="utf-8")
+    spec = repo / "openspec" / "changes" / "foo" / "specs" / "val" / "spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(
+        "### Requirement: Soma correta\nO sistema SHALL somar dois numeros.\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "implementa soma")
+    feature_sha = git("rev-parse", "HEAD")
+    git("checkout", "main")
+    return {
+        "repo": str(repo),
+        "base_sha": base_sha,
+        "feature_sha": feature_sha,
+    }
+
+
+def _validation_client(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    repo_info: dict[str, str],
+) -> tuple[TestClient, Settings]:
+    monkeypatch.setenv("SANDBOX_WORKSPACE_ROOT", str(tmp_path / "ws"))
+    audit_log = tmp_path / "audit.log"
+    settings = replace(
+        _settings(),
+        file_tools_root=repo_info["repo"],
+        validation_worktree_root=str(tmp_path / "worktrees"),
+        validation_max_parallel=1,
+        terminal_audit_log=str(audit_log),
+        sandbox_workspace_root=str(tmp_path / "ws"),
+    )
+    router_model = ScriptedChatModel(
+        responses=[
+            AIMessage(content='{"route":"validation","reason":"valida branch"}'),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "implementation_ref": "feature/x",
+                        "base_ref": "main",
+                        "requirements_source": {
+                            "kind": "openspec_change",
+                            "name": "foo",
+                            "paths": [],
+                        },
+                    }
+                )
+            ),
+        ]
+    )
+    validation_model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "checks": [
+                            {
+                                "id": "C1",
+                                "command": "echo validation-server-ok",
+                                "requirements": ["R1"],
+                                "rationale": "smoke da validação",
+                            }
+                        ]
+                    }
+                )
+            ),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "requirement_id": "R1",
+                        "assessment": "supported",
+                        "evidence": [
+                            {
+                                "path": "src/app.py",
+                                "line": 2,
+                                "detail": "implementa soma",
+                            }
+                        ],
+                        "summary": "requisito atendido",
+                    }
+                )
+            ),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "requirement_id": "R1",
+                        "finding": "no_gap",
+                        "evidence": [],
+                        "summary": "sem lacunas",
+                    }
+                )
+            ),
+        ]
+    )
+    # router_model recebe a triagem e o intake? Não: intake usa o modelo do
+    # subgrafo (research_model). Mantemos o intake no validation_model abaixo.
+    router_model = ScriptedChatModel(
+        responses=[
+            AIMessage(content='{"route":"validation","reason":"valida branch"}')
+        ]
+    )
+    validation_model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "implementation_ref": "feature/x",
+                        "base_ref": "main",
+                        "requirements_source": {
+                            "kind": "openspec_change",
+                            "name": "foo",
+                            "paths": [],
+                        },
+                    }
+                )
+            ),
+            *validation_model.responses,
+        ]
+    )
+    graph = build_graph(
+        model=ScriptedChatModel(responses=[]),
+        tools=[],
+        settings=settings,
+        router_model=router_model,
+        research_model=validation_model,
+    )
+    client = TestClient(
+        create_app(graph=graph, settings=settings, web_dist=tmp_path / "dist")
+    )
+    return client, settings
+
+
+def test_validation_approval_sse_409_roundtrip_report_and_trace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo_info = _init_validation_repo(tmp_path)
+    client, settings = _validation_client(monkeypatch, tmp_path, repo_info)
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/messages",
+        json={"message": "valide a branch feature/x contra a change foo"},
+    )
+    kinds = [event for event, _ in events]
+    assert kinds[-1] == "approval"
+
+    validation_events = [data for event, data in events if event == "validation"]
+    assert validation_events
+    assert all("type" not in data for data in validation_events)
+    stages = [(data["stage"], data["status"]) for data in validation_events]
+    assert ("target", "resolved") in stages
+    assert ("worktree", "ready") in stages
+    assert ("requirements", "complete") in stages
+    assert ("checks", "proposed") in stages
+    assert all(data["stage"] not in {"inspect", "challenge", "check"} for data in validation_events)
+
+    approval = next(data for event, data in events if event == "approval")
+    assert approval["type"] == "validation_approval"
+    assert approval["commit"] == repo_info["feature_sha"]
+    assert approval["base"] == repo_info["base_sha"]
+    assert approval["commands"] == [
+        {
+            "id": "C1",
+            "command": "echo validation-server-ok",
+            "requirements": ["R1"],
+            "rationale": "smoke da validação",
+        }
+    ]
+
+    # sem vazamento de tokens/tools/steps internos dos papéis
+    assert "token" not in kinds and "tool" not in kinds and "subtask" not in kinds
+    root_steps = [data for event, data in events if event == "step"]
+    assert all(data.get("node") in {"router", "validation_run"} for data in root_steps)
+
+    # histórico expõe a pendência e bloqueia novo chat (409)
+    history = client.get(f"/api/threads/{thread_id}/messages").json()
+    pending = history["pending_approval"]
+    assert pending["type"] == "validation_approval"
+    assert pending["commit"] == repo_info["feature_sha"]
+    assert client.post(
+        f"/api/threads/{thread_id}/messages", json={"message": "mais uma"}
+    ).status_code == 409
+    assert not Path(settings.terminal_audit_log).exists()
+
+    resumed = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/approval",
+        json={"approved": True},
+    )
+    resumed_kinds = [event for event, _ in resumed]
+    assert resumed_kinds[-1] == "done"
+    assert "token" not in resumed_kinds and "tool" not in resumed_kinds
+    resumed_validation = [data for event, data in resumed if event == "validation"]
+    resumed_stages = [(data["stage"], data["status"]) for data in resumed_validation]
+    assert ("checks", "approved") in resumed_stages
+    assert ("check", "passed") in resumed_stages
+    assert ("inspect", "complete") in resumed_stages
+    assert ("challenge", "complete") in resumed_stages
+    assert ("verdict", "outcome") in resumed_stages
+    assert ("cleanup", "complete") in resumed_stages
+    assert ("report", "complete") in resumed_stages
+    assert all("type" not in data for data in resumed_validation)
+    assert any(
+        data.get("stage") == "verdict" and data.get("outcome") == "aprovado"
+        for data in resumed_validation
+    )
+
+    report_text = resumed[-1][1]["text"]
+    assert "# Relatório de validação" in report_text
+    assert "**Veredito global: `aprovado`**" in report_text
+    assert "validation-server-ok" in report_text
+    assert "src/app.py:2" in report_text
+
+    # comando executado no worktree e auditado com surface validation/run_id
+    entries = [
+        json.loads(line)
+        for line in Path(settings.terminal_audit_log)
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(entries) == 1
+    assert entries[0]["surface"] == "validation"
+    assert entries[0]["run_id"]
+    assert entries[0]["result"] == 0
+    assert not list((tmp_path / "worktrees").glob("validation-*"))
+
+    # histórico: única resposta final com o relatório, sem pendência
+    history = client.get(f"/api/threads/{thread_id}/messages").json()
+    assert history["pending_approval"] is None
+    assert [m["role"] for m in history["messages"]] == ["human", "ai"]
+    assert "# Relatório de validação" in history["messages"][-1]["content"]
+
+    # trace registra validation, approval e steps sem nodes internos dos papéis
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    trace_types = [step["type"] for step in trace]
+    assert "validation" in trace_types and "approval" in trace_types
+    trace_validation = [step for step in trace if step["type"] == "validation"]
+    assert any(
+        step.get("stage") == "check" and step.get("check_id") == "C1"
+        for step in trace_validation
+    )
+    assert any(
+        step.get("type") == "approval"
+        and step.get("payload", {}).get("type") == "validation_approval"
+        for step in trace
+    )
+    assert not any(
+        step["type"] == "step"
+        and step.get("node") in {"inspetor", "adversario", "judge"}
+        for step in trace
+    )
+    assert [step["seq"] for step in trace] == sorted(step["seq"] for step in trace)
+    # sem pendência após conclusão -> 409
+    assert (
+        client.post(
+            f"/api/threads/{thread_id}/approval", json={"approved": True}
+        ).status_code
+        == 409
+    )
+
+
+def test_validation_approval_rejected_does_not_execute(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo_info = _init_validation_repo(tmp_path)
+    client, settings = _validation_client(monkeypatch, tmp_path, repo_info)
+    thread_id = _new_thread(client)
+
+    events = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/messages",
+        json={"message": "valide a branch feature/x contra a change foo"},
+    )
+    assert events[-1][0] == "approval"
+
+    resumed = _sse_events(
+        client,
+        "POST",
+        f"/api/threads/{thread_id}/approval",
+        json={"approved": False},
+    )
+    assert resumed[-1][0] == "done"
+    report_text = resumed[-1][1]["text"]
+    assert "**Veredito global: `inconclusivo`**" in report_text
+    assert "rejected" in report_text
+    rejected = [data for event, data in resumed if event == "validation"]
+    assert any(data.get("status") == "rejected" for data in rejected)
+    assert any(
+        data.get("stage") == "check" and data.get("check_id") == "C1"
+        for data in rejected
+    )
+    assert not Path(settings.terminal_audit_log).exists()
+    assert not list((tmp_path / "worktrees").glob("validation-*"))
+    trace = client.get(f"/api/threads/{thread_id}/trace").json()["steps"]
+    assert any(
+        step.get("type") == "validation" and step.get("status") == "rejected"
+        for step in trace
+    )

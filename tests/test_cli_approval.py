@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 os.environ["LANGSMITH_TRACING"] = "false"
 
@@ -10,10 +11,29 @@ from langchain_core.messages import AIMessage
 from langgraph.types import Command
 
 from darwin import cli
-from darwin.cli import run_turn
+from darwin.cli import build_run_config, run_turn
+from darwin.validation import validation_recursion_limit
 
 TERMINAL_PAYLOAD = {"type": "terminal_approval", "command": "dir"}
 FILE_PAYLOAD = {"type": "file_approval", "operation": "write", "path": "teste.md", "preview": "olá"}
+VALIDATION_PAYLOAD = {
+    "type": "validation_approval",
+    "commit": "abc123def456",
+    "base": "def789abc012",
+    "commands": [
+        {
+            "id": "C1",
+            "command": "uv run pytest -q",
+            "requirements": ["R1", "R2"],
+            "rationale": "confirma a soma",
+        },
+        {
+            "id": "C2",
+            "command": "echo ok",
+            "requirements": ["R2"],
+        },
+    ],
+}
 
 
 class FakeInterrupt:
@@ -149,3 +169,75 @@ def test_prompt_approval_denies_on_eof(monkeypatch) -> None:
     monkeypatch.setattr("builtins.input", raise_eof)
 
     assert cli.prompt_approval(TERMINAL_PAYLOAD) is False  # padrão seguro: negar
+
+
+def test_run_turn_validation_approval_roundtrip() -> None:
+    graph = FakeGraph(rounds=1, payload=VALIDATION_PAYLOAD)
+    prompts: list[dict] = []
+
+    final = run_turn(
+        graph,
+        "valide a branch feature/x",
+        {},
+        prompt=lambda payload: prompts.append(payload) or True,
+    )
+
+    assert prompts == [VALIDATION_PAYLOAD]
+    assert final == "resposta final"
+    assert graph.stream_payloads[1].resume is True
+
+
+def test_prompt_approval_validation_payload_prints_commit_base_and_commands(
+    monkeypatch, capsys
+) -> None:
+    answers = iter(["s"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    assert cli.prompt_approval(VALIDATION_PAYLOAD) is True
+    out = capsys.readouterr().out
+    assert "abc123def456" in out
+    assert "def789abc012" in out
+    assert "C1" in out and "uv run pytest -q" in out
+    assert "R1" in out and "R2" in out
+    assert "confirma a soma" in out
+    assert "C2" in out and "echo ok" in out
+
+
+def test_prompt_approval_validation_single_decision_rejects(monkeypatch, capsys) -> None:
+    answers = iter(["n"])
+    calls: list[str] = []
+
+    def fake_input(prompt=""):
+        calls.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    assert cli.prompt_approval(VALIDATION_PAYLOAD) is False
+    # uma única pergunta cobre todos os comandos
+    assert len(calls) == 1 and "[s/n]" in calls[0]
+    assert "C1" in capsys.readouterr().out
+
+
+def test_prompt_approval_validation_without_commands(monkeypatch, capsys) -> None:
+    answers = iter(["n"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    payload = {"type": "validation_approval", "commit": "abc", "base": "def"}
+
+    assert cli.prompt_approval(payload) is False
+    out = capsys.readouterr().out
+    assert "nenhum comando" in out
+
+
+def test_build_run_config_includes_validation_recursion_limit() -> None:
+    settings = SimpleNamespace(
+        model_name="qwen/qwen4-35b-a3b",
+        langsmith_agent_environment="local",
+        validation_max_requirements=4,
+        validation_max_checks=3,
+    )
+    config = build_run_config("t1", settings)  # type: ignore[arg-type]
+
+    assert config["configurable"] == {"thread_id": "t1"}
+    assert config["recursion_limit"] == validation_recursion_limit(settings)  # type: ignore[arg-type]
+    assert config["recursion_limit"] == 4 * 4 + 4 * 3 + 40

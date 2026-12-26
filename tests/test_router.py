@@ -23,6 +23,7 @@ from darwin.router import (
     REASON_MAX_CHARS,
     RESEARCH_ROUTE,
     TASK_MAX_CHARS,
+    VALIDATION_ROUTE,
     RouteDecision,
     build_triage_prompt,
     decide_route,
@@ -190,6 +191,18 @@ def test_json_with_surrounding_prose_without_fence() -> None:
         ("multi_agent", ORCHESTRATOR_ROUTE),
         ("multi-agent", ORCHESTRATOR_ROUTE),
         ("  Orchestrator  ", ORCHESTRATOR_ROUTE),
+        ("validation", VALIDATION_ROUTE),
+        ("validate", VALIDATION_ROUTE),
+        ("validacao", VALIDATION_ROUTE),
+        ("validação", VALIDATION_ROUTE),
+        ("validar", VALIDATION_ROUTE),
+        ("verify", VALIDATION_ROUTE),
+        ("audit", VALIDATION_ROUTE),
+        ("auditoria", VALIDATION_ROUTE),
+        ("revisao", VALIDATION_ROUTE),
+        ("revisão", VALIDATION_ROUTE),
+        ("conferir", VALIDATION_ROUTE),
+        ("  Validation  ", VALIDATION_ROUTE),
     ],
 )
 def test_route_synonyms(raw_route: str, expected: str) -> None:
@@ -213,9 +226,49 @@ def test_invalid_json_falls_back_by_verdict() -> None:
     assert parse_triage_response("research").route == RESEARCH_ROUTE
     assert parse_triage_response("orchestrate").route == ORCHESTRATOR_ROUTE
     assert parse_triage_response("responsabilidade multiagente").route == ORCHESTRATOR_ROUTE
+    assert parse_triage_response("validation").route == VALIDATION_ROUTE
+    assert parse_triage_response("validar a branch feature/x").route == VALIDATION_ROUTE
+    assert parse_triage_response("auditoria do commit abc123").route == VALIDATION_ROUTE
+    assert parse_triage_response("audit this implementation").route == VALIDATION_ROUTE
     assert parse_triage_response("não sei").route == AGENT_ROUTE
     assert parse_triage_response("").route == AGENT_ROUTE
     assert parse_triage_response("research").reason == ""
+
+
+def test_validation_fallback_after_research_and_orchestration() -> None:
+    # pesquisa/orquestração têm precedência sobre validação no fallback textual
+    assert parse_triage_response("research validation").route == RESEARCH_ROUTE
+    assert (
+        parse_triage_response("orchestrate validation").route == ORCHESTRATOR_ROUTE
+    )
+    assert parse_triage_response("revise o código").route == AGENT_ROUTE
+
+
+def test_validation_route_returned_by_triage() -> None:
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content='{"route":"validation","reason":"validar branch contra change"}'
+            )
+        ]
+    )
+    decision = triage_task(
+        "valide a branch feature/x contra a change foo", model
+    )
+    assert decision == RouteDecision(
+        route=VALIDATION_ROUTE, reason="validar branch contra change"
+    )
+    assert model.calls == 1
+
+
+def test_prompt_lists_four_routes_with_validation_criteria() -> None:
+    prompt = build_triage_prompt()
+    for route in ("agent", "deep_research", "orchestrator", "validation"):
+        assert route in prompt
+    assert "branch" in prompt and "commit" in prompt
+    assert "OpenSpec" in prompt and "requisitos" in prompt
+    assert "aprovação" in prompt
+    assert '"route":"agent|deep_research|orchestrator|validation"' in prompt
 
 
 def test_one_word_verdicts_via_decide_route() -> None:

@@ -2,23 +2,31 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import subprocess
+from dataclasses import replace
+from pathlib import Path
 
 # Nao enviar traces durante os testes.
 os.environ["LANGSMITH_TRACING"] = "false"
 
+import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.types import Command
+from pydantic import Field
 
 from darwin import cli
 from darwin import research as research_module
 from darwin import terminal as terminal_module
 from darwin.cli import build_run_config, run_turn
 from darwin.config import Settings
-from darwin.graph import build_graph
+from darwin.graph import SUBGRAPH_REGISTRY, build_graph
 from darwin.terminal import run_terminal
+from darwin.validation import build_validation_graph
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -26,6 +34,7 @@ class ScriptedChatModel(BaseChatModel):
 
     responses: list[AIMessage]
     calls: int = 0
+    seen: list[list] = Field(default_factory=list)
 
     @property
     def _llm_type(self) -> str:
@@ -35,6 +44,7 @@ class ScriptedChatModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.seen.append(list(messages))
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -326,3 +336,135 @@ def test_router_routes_research_to_subgraph(monkeypatch) -> None:
 
     assert out["route"] == "deep_research"
     assert out["messages"][-1].content == "# Relatório\nfinal [1]"
+
+
+# --------------------------------------------------------------------------
+# Rota validation e registro no grafo (validacao-inteligente-worktrees)
+# --------------------------------------------------------------------------
+
+
+def test_validation_subgraph_registered() -> None:
+    assert SUBGRAPH_REGISTRY["validation"] is build_validation_graph
+
+
+def _init_validation_repo(tmp_path: Path) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git indisponível")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"git {' '.join(args)} falhou: {proc.stderr or proc.stdout}")
+        return proc.stdout.strip()
+
+    git("init")
+    git("config", "user.name", "Teste")
+    git("config", "user.email", "teste@example.com")
+    git("config", "commit.gpgsign", "false")
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "base")
+    git("branch", "-M", "main")
+    git("checkout", "-b", "feature/x")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("def soma(a, b):\n    return a + b\n", encoding="utf-8")
+    spec = repo / "openspec" / "changes" / "foo" / "specs" / "val" / "spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(
+        "### Requirement: Soma correta\nO sistema SHALL somar dois numeros.\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "implementa soma")
+    git("checkout", "main")
+    return repo
+
+
+def test_router_routes_validation_and_runs_subgraph(tmp_path: Path) -> None:
+    repo = _init_validation_repo(tmp_path)
+    settings = replace(
+        _settings(),
+        file_tools_root=str(repo),
+        validation_worktree_root=str(tmp_path / "worktrees"),
+        validation_max_parallel=1,
+        validation_execute_checks=False,
+        terminal_audit_log=str(tmp_path / "audit.log"),
+    )
+    router = ScriptedChatModel(
+        responses=[
+            AIMessage(content='{"route":"validation","reason":"valida branch"}')
+        ]
+    )
+    validation_model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "implementation_ref": "feature/x",
+                        "base_ref": "main",
+                        "requirements_source": {
+                            "kind": "openspec_change",
+                            "name": "foo",
+                            "paths": [],
+                        },
+                    }
+                )
+            ),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "requirement_id": "R1",
+                        "assessment": "insufficient",
+                        "evidence": [],
+                        "summary": "sem evidência",
+                    }
+                )
+            ),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "requirement_id": "R1",
+                        "finding": "no_gap",
+                        "evidence": [],
+                        "summary": "sem lacunas",
+                    }
+                )
+            ),
+        ]
+    )
+    graph = build_graph(
+        model=ScriptedChatModel(responses=[]),
+        tools=[],
+        settings=settings,
+        router_model=router,
+        research_model=validation_model,
+    )
+
+    out = graph.invoke(
+        {
+            "messages": [
+                HumanMessage(
+                    content="valide a branch feature/x contra a change foo"
+                )
+            ]
+        },
+        config={"configurable": {"thread_id": "t-router-validation"}},
+    )
+
+    assert out["route"] == "validation"
+    assert out["route_reason"] == "valida branch"
+    last_content = out["messages"][-1].content
+    assert "Relatório de validação" in last_content
+    assert "inconclusivo" in last_content
+    assert validation_model.calls == 3
+    assert router.calls == 1
+    assert not list((tmp_path / "worktrees").glob("validation-*"))

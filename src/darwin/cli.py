@@ -15,6 +15,7 @@ from langsmith import Client
 
 from .config import Settings, get_settings
 from .graph import build_graph
+from .validation import validation_recursion_limit
 
 _REASONING_STYLE = "\033[2m"
 _APPROVAL_STYLE = "\033[1;33m"
@@ -45,6 +46,7 @@ def build_run_config(thread_id: str, settings: Settings) -> dict[str, Any]:
     """
     return {
         "configurable": {"thread_id": thread_id},
+        "recursion_limit": validation_recursion_limit(settings),
         "run_name": "darwin",
         "tags": ["darwin", settings.langsmith_agent_environment],
         "metadata": {
@@ -79,10 +81,38 @@ def prompt_approval(payload: dict) -> bool:
     """Pergunta ao usuário (stdin) se a ação pendente é executada.
 
     ``payload`` é o valor do interrupt: comando de terminal
-    (``terminal_approval``) ou operação de arquivo (``file_approval``).
+    (``terminal_approval``), operação de arquivo (``file_approval``) ou gate
+    de validação (``validation_approval``, decisão única para todos os
+    comandos propostos).
     """
     print()
-    if payload.get("type") == "file_approval":
+    if payload.get("type") == "validation_approval":
+        print(
+            f"{_APPROVAL_STYLE}[aprovação] verificações da validação:{_RESET} "
+            f"commit {payload.get('commit', '')} (base {payload.get('base', '')})"
+        )
+        commands = payload.get("commands")
+        if not isinstance(commands, list) or not commands:
+            print(f"{_APPROVAL_STYLE}  nenhum comando proposto{_RESET}")
+        else:
+            for item in commands:
+                if not isinstance(item, dict):
+                    continue
+                check_id = item.get("id") or "?"
+                print(
+                    f"{_APPROVAL_STYLE}  {check_id}:{_RESET} "
+                    f"{item.get('command', '')}"
+                )
+                requirements = item.get("requirements")
+                if isinstance(requirements, list) and requirements:
+                    print(
+                        f"{_APPROVAL_STYLE}    requisitos:{_RESET} "
+                        + ", ".join(str(req) for req in requirements)
+                    )
+                rationale = item.get("rationale")
+                if isinstance(rationale, str) and rationale:
+                    print(f"{_APPROVAL_STYLE}    justificativa:{_RESET} {rationale}")
+    elif payload.get("type") == "file_approval":
         operation = "escrita" if payload.get("operation") == "write" else "edição"
         print(f"{_APPROVAL_STYLE}[aprovação] {operation} de arquivo:{_RESET} {payload.get('path', '')}")
         preview = payload.get("preview")
@@ -168,7 +198,8 @@ def run_turn(
             item
             for item in interrupts
             if isinstance(getattr(item, "value", None), dict)
-            and item.value.get("type") in {"terminal_approval", "file_approval"}
+            and item.value.get("type")
+            in {"terminal_approval", "file_approval", "validation_approval"}
         ]
         if not approvals:
             messages = state.values.get("messages", [])

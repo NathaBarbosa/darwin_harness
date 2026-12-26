@@ -4,11 +4,17 @@ Expõe o mesmo grafo ReAct do CLI:
 
 - ``POST /api/threads`` / ``GET /api/threads`` / ``GET /api/threads/{id}/messages``;
 - ``POST /api/threads/{id}/messages`` - chat com **streaming SSE**
-  (eventos ``token``, ``reasoning``, ``tool``, ``subtask``, ``step``,
-  ``approval``, ``done``, ``error``);
+  (eventos ``token``, ``reasoning``, ``tool``, ``subtask``, ``validation``,
+  ``step``, ``approval``, ``done``, ``error``);
 - ``POST /api/threads/{id}/approval`` — retomada de turno HITL
   (``Command(resume=...)``), 409 quando não há interrupt pendente;
 - ``/`` — frontend buildado (``web/dist``) quando existir.
+
+O grafo é consumido com ``subgraphs=True`` (``messages``/``updates``/
+``custom``): eventos do grafo principal têm namespace vazio e preservam o
+comportamento existente; de subgrafos aninhados somente eventos custom
+``type="validation"`` são reemitidos como SSE ``validation`` (sem ``type``)
+e registrados no trace — tokens/updates internos não vazam para o chat.
 
 Uso local single-user: bind em ``127.0.0.1`` (porta ``DARWIN_WEB_PORT``,
 padrão 8000), sem auth; threads efêmeras (InMemorySaver morre com o
@@ -41,8 +47,9 @@ from pydantic import BaseModel
 from .cli import extract_text
 from .config import Settings, get_settings
 from .graph import build_graph
+from .validation import validation_recursion_limit
 
-APPROVAL_TYPES = {"terminal_approval", "file_approval"}
+APPROVAL_TYPES = {"terminal_approval", "file_approval", "validation_approval"}
 DEFAULT_WEB_PORT = 8000
 VITE_DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 TRACE_MAX_STEPS = 500
@@ -149,16 +156,36 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: queue.Queue[tup
       (com preview dos argumentos) e ``tool`` end (com preview do resultado,
       casado por ``tool_call_id``);
     - ``custom``: eventos ``subtask`` do orquestrador (``type=subtask``) são
-      reenviados sem a chave ``type``; outros eventos custom são ignorados;
+      reenviados sem a chave ``type``; eventos custom ``type=validation`` de
+      subgrafos aninhados viram evento SSE ``validation`` (também sem
+      ``type``); outros eventos custom são ignorados;
+    - namespace não vazio (subgrafo): somente ``custom`` com
+      ``type="validation"`` é processado; ``messages``/``updates``/outros
+      custom de dentro do subgrafo são ignorados para não vazar tokens, tools
+      ou steps internos dos papéis;
     - exceções viram evento ``error`` (o stream encerra limpo, sem traceback
       nu); falhas de captura de metadados nunca derrubam o stream.
     """
     current_node: str | None = None
     call_names: dict[str, str] = {}  # tool_call_id -> name (casa start/end)
     try:
-        for mode, chunk in graph.stream(
-            payload, config=config, stream_mode=["messages", "updates", "custom"]
+        for namespace, mode, chunk in graph.stream(
+            payload,
+            config=config,
+            stream_mode=["messages", "updates", "custom"],
+            subgraphs=True,
         ):
+            if namespace:
+                if (
+                    mode == "custom"
+                    and isinstance(chunk, dict)
+                    and chunk.get("type") == "validation"
+                ):
+                    validation_data = {
+                        key: value for key, value in chunk.items() if key != "type"
+                    }
+                    out.put(("validation", validation_data))
+                continue
             if mode == "messages":
                 message, metadata = chunk
                 node = metadata.get("langgraph_node")
@@ -255,7 +282,13 @@ async def _event_stream(
     worker.start()
 
     def _record(event: str, data: dict) -> None:
-        if trace is not None and thread_id is not None and event in {"step", "tool", "approval", "subtask"}:
+        if trace is not None and thread_id is not None and event in {
+            "step",
+            "tool",
+            "approval",
+            "subtask",
+            "validation",
+        }:
             trace.record(thread_id, event, data)
 
     saw_error = False
@@ -316,7 +349,10 @@ def create_app(graph: Any = None, settings: Settings | None = None, web_dist: Pa
     )
 
     def _config(thread_id: str) -> dict:
-        return {"configurable": {"thread_id": thread_id}}
+        return {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": validation_recursion_limit(settings),
+        }
 
     def _require_thread(thread_id: str) -> None:
         if not store.has(thread_id):

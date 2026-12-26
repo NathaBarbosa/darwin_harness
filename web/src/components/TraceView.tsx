@@ -106,9 +106,42 @@ function TraceEntry({ step }: { step: TraceStep }) {
     );
   }
 
+  if (step.type === "validation") {
+    const ids = [
+      step.role,
+      step.requirement_id ? `[${step.requirement_id}]` : "",
+      step.check_id ? `[${step.check_id}]` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const result = [step.status, step.verdict, step.outcome].filter(Boolean).join(" · ");
+    return (
+      <div className="rounded-[var(--oc-radius-panel)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] p-3">
+        <div className="flex items-center gap-2 text-sm text-[var(--oc-text-base)]">
+          <TypeTag label={`validation ${step.stage ?? ""}`.trim()} tone="info" />
+          <span className="truncate font-mono text-xs font-medium">
+            {ids || step.stage || "validation"}
+          </span>
+          <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+            {time}
+          </span>
+        </div>
+        {result ? (
+          <p className="mt-1.5 font-mono text-[11px] text-[var(--oc-text-muted)]">{result}</p>
+        ) : null}
+        {step.detail ? <Preview title="ver detalhe" content={step.detail} /> : null}
+      </div>
+    );
+  }
+
   if (step.type === "approval") {
     const payload = step.payload;
-    const target = payload?.command ?? payload?.path ?? "";
+    const target =
+      payload?.command ??
+      payload?.path ??
+      (payload?.type === "validation_approval"
+        ? `validação — commit ${payload.commit ?? ""} (base ${payload.base ?? ""})`
+        : "");
     return (
       <div className="rounded-[var(--oc-radius-panel)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)] p-3">
         <div className="flex items-center gap-2 text-sm text-[var(--oc-text-base)]">

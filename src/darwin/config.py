@@ -76,6 +76,17 @@ class Settings:
     orchestrator_max_parallel: int = 3
     orchestrator_max_tool_calls: int = 6
 
+    # Validação de implementação em worktrees (subgrafo `validation`)
+    validation_worktree_root: str = str(Path.home() / ".darwin" / "worktrees")
+    validation_default_base: str = "origin/develop"
+    validation_max_requirements: int = 12
+    validation_max_parallel: int = 3
+    validation_max_tool_calls: int = 6
+    validation_max_checks: int = 5
+    validation_command_timeout: int = 120
+    validation_execute_checks: bool = True
+    validation_max_diff_chars: int = 20_000
+
 
 def get_settings() -> Settings:
     """Le a configuracao atual do ambiente."""
@@ -108,6 +119,17 @@ def get_settings() -> Settings:
         orchestrator_max_subtasks=int(os.getenv("ORCHESTRATOR_MAX_SUBTASKS", "6")),
         orchestrator_max_parallel=int(os.getenv("ORCHESTRATOR_MAX_PARALLEL", "3")),
         orchestrator_max_tool_calls=int(os.getenv("ORCHESTRATOR_MAX_TOOL_CALLS", "6")),
+        validation_worktree_root=os.getenv(
+            "VALIDATION_WORKTREE_ROOT", str(Path.home() / ".darwin" / "worktrees")
+        ),
+        validation_default_base=os.getenv("VALIDATION_DEFAULT_BASE", "origin/develop"),
+        validation_max_requirements=int(os.getenv("VALIDATION_MAX_REQUIREMENTS", "12")),
+        validation_max_parallel=int(os.getenv("VALIDATION_MAX_PARALLEL", "3")),
+        validation_max_tool_calls=int(os.getenv("VALIDATION_MAX_TOOL_CALLS", "6")),
+        validation_max_checks=int(os.getenv("VALIDATION_MAX_CHECKS", "5")),
+        validation_command_timeout=int(os.getenv("VALIDATION_COMMAND_TIMEOUT", "120")),
+        validation_execute_checks=_env_bool("VALIDATION_EXECUTE_CHECKS", True),
+        validation_max_diff_chars=int(os.getenv("VALIDATION_MAX_DIFF_CHARS", "20000")),
         file_tools_root=os.getenv("FILE_TOOLS_ROOT") or None,
         langsmith_tracing=_env_bool("LANGSMITH_TRACING", False),
         langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
