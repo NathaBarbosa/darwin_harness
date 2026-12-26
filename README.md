@@ -338,7 +338,7 @@ Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chama
 ## Repositório, CI e CD
 
 - **Fluxo de branches**: `feature/*` → PR (squash) → `develop` → PR (merge commit) → `main` → deploy; `hotfix/*` → PR → `main` → PR → `develop`. `develop` é a branch padrão.
-- **CI** (`.github/workflows/ci.yml`): em PRs para `develop`/`main`, valida que PRs para `main` vêm de `develop` ou `hotfix/*` e roda `ruff check`, `pytest`, lint e build do frontend no job `ci` (check obrigatório).
+- **CI** (`.github/workflows/ci.yml`): em PRs para `develop`/`main`, valida que PRs para `main` vêm de `develop` ou `hotfix/*` e roda `ruff check`, `pytest`, lint e build do frontend e build da imagem Docker (sem push) no job `ci` (check obrigatório).
 - **CD** (`.github/workflows/cd.yml`): a cada push em `main`, publica a imagem `ghcr.io/nathabarbosa/darwin_harness` (tags `latest` e `sha-<commit>`) no GitHub Container Registry via `GITHUB_TOKEN` e environment `production`. O deploy no servidor é um passo separado, conforme o ambiente de execução.
 - **Proteção**: rulesets em `develop` e `main` exigem PR, check `ci` verde, conversas resolvidas e bloqueiam force push/exclusão; `develop` só aceita squash e `main` só aceita merge commit. Aprovações obrigatórias: `0` (mantenedor solo) — mude para `1` quando houver mais alguém no time.
 - **Qualidade**: Dependabot semanal (uv, npm, GitHub Actions e Docker), secret scanning com push protection, Dependabot alerts/security updates e CodeQL default setup.
