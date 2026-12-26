@@ -27,6 +27,8 @@ hardness_0.1/
 │   ├── webfetch.py               # web_search / web_fetch: web somente leitura (SSRF-safe)
 │   ├── research.py               # deep_research: subgrafo iterativo de pesquisa profunda
 │   ├── orchestrator.py           # orquestração multiagente: planner → supervisor (Send) → worker → síntese
+│   ├── worktrees.py              # git worktrees descartáveis: resolução de refs, criação, diff e remoção
+│   ├── validation.py             # validação inteligente: papéis, gate de checks, juiz determinístico e relatório
 │   ├── router.py                 # roteamento automático (triagem semântica LLM)
 │   ├── workspaces.py             # helpers de workspace por thread (sandbox/research)
 │   ├── files.py                  # read/write/edit/find/grep/ls: tools de arquivos com escopo
@@ -40,9 +42,12 @@ hardness_0.1/
     ├── test_webfetch.py          # testes das tools de web (urllib mockado)
     ├── test_research.py          # testes do subgrafo/tool deep_research (modelo roteirizado)
     ├── test_orchestrator.py      # testes do subgrafo orquestrador (plano, workers, síntese, eventos)
+    ├── test_worktrees.py         # testes do gestor de worktrees (refs, base, diff, remoção)
+    ├── test_validation.py        # testes do subgrafo de validação (papéis, gate, juiz, relatório, fluxo completo)
     ├── test_router.py            # testes do roteador automático (triagem semântica, atalho trivial, fallback)
     ├── test_files.py             # testes das tools de arquivos (escopo, paginação, aprovação)
-    └── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal + arquivos)
+    ├── test_server.py            # testes da API web (SSE, aprovação HITL, trace, validação)
+    ├── test_cli_approval.py      # testes do fluxo de aprovação no CLI (terminal, arquivos e validação)
 ├── web/                          # frontend (Vite + React 19 + TS + HeroUI v3; build → dist servido pelo FastAPI)
 └── openspec/                     # specs e mudanças (workflow OpenSpec)
 ```
@@ -52,6 +57,7 @@ hardness_0.1/
 ```
 START -> router --(triagem: deep_research)--> deep_research_run -> END
           ├──(triagem: orchestrator)--> orchestrator_run -> END
+          ├──(triagem: validation)--> validation_run -> END
           └──(triagem: agent / fallback)--> agent --(tem tool_calls?)--> tools -> agent -> ... -> END
                           \--(não tem)----------------------------------> END
 ```
@@ -61,20 +67,21 @@ START -> router --(triagem: deep_research)--> deep_research_run -> END
 - **`tools`**: `ToolNode` executa as chamadas pedidas pelo modelo e devolve as observações.
 - **`deep_research_run`**: subgrafo de pesquisa roteado pelo registro `SUBGRAPH_REGISTRY` — responde o turno com o relatório.
 - **`orchestrator_run`**: subgrafo orquestrador roteado pelo registro `SUBGRAPH_REGISTRY` — planeja subtarefas, executa workers em paralelo e responde o turno com a síntese.
+- **`validation_run`**: subgrafo de validação em worktrees roteado pelo registro `SUBGRAPH_REGISTRY` — pode pausar no gate `validation_approval` e responde o turno com o relatório determinístico.
 - **`tools_condition`**: decide a rota (ferramenta ou fim).
 - **Checkpointer**: `InMemorySaver`, histórico mantido por `thread_id`.
 
 ## Router
 
-O nó `router` na entrada do grafo decide a rota para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — `deep_research` e `orchestrator`) ou para o agente ReAct (`agent`) por **triagem semântica LLM** — sem depender de palavras-chave:
+O nó `router` na entrada do grafo decide a rota para subgrafos registrados (`SUBGRAPH_REGISTRY` em `src/darwin/graph.py` — `deep_research`, `orchestrator` e `validation`) ou para o agente ReAct (`agent`) por **triagem semântica LLM** — sem depender apenas de palavras-chave:
 
 - **Atalho sem LLM**: mensagens vazias ou conversa trivial curta (`oi`, `obrigado`, `ok`, `bom dia!`…) vão direto ao agente ReAct — **zero chamadas LLM extras**;
-- **Triagem LLM estruturada**: qualquer outra mensagem (curta ou longa, mesmo sem palavras-chave) passa por uma chamada curta que devolve `{"route", "reason"}`, avaliando **necessidade** (ganho real de decompor em ≥2 subtarefas com papéis distintos, com paralelismo/dependências) e **viabilidade** (todas as ações cabem nas ferramentas somente leitura do catálogo `AGENT_SPECS`). Tarefas que exigem terminal ou escrita/edição de arquivos → `agent` (ferramentas mutantes exigem aprovação humana e ficam no agente ReAct); pesquisa profunda com fontes → `deep_research`; dúvida ou tarefa simples → `agent`;
-- **Fallback seguro**: qualquer falha, JSON inválido, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento);
+- **Triagem LLM estruturada**: qualquer outra mensagem (curta ou longa, mesmo sem palavras-chave) passa por uma chamada curta que devolve `{"route", "reason"}`, avaliando **necessidade** (ganho real de decompor em ≥2 subtarefas com papéis distintos, com paralelismo/dependências), **viabilidade** (todas as ações cabem nas ferramentas somente leitura do catálogo `AGENT_SPECS`) e **validação** (pedido de validar/verificar/auditar uma implementação git — branch, tag ou commit identificável — contra requisitos em spec/change OpenSpec do repositório ou descritos na própria mensagem). Tarefas que exigem terminal ou escrita/edição de arquivos → `agent` (ferramentas mutantes exigem aprovação humana e ficam no agente ReAct); revisão genérica de código sem alvo/fonte identificável → `agent`; pesquisa profunda com fontes → `deep_research`; tarefa composta → `orchestrator`; validação de implementação git → `validation` (pode pausar para aprovação de checks); dúvida ou tarefa simples → `agent`;
+- **Fallback seguro**: qualquer falha, JSON inválido, resposta não reconhecida ou rota não registrada → agente ReAct (o turno nunca morre por causa do roteamento). No fallback textual sem JSON válido, a ordem é pesquisa → orquestração → validação (`validation`, `validacao`, `validação`, `validar`, `audit`, `auditoria`) → `agent`; sinônimos aceitos em `_ROUTE_SYNONYMS` incluem `validate`, `verify`, `auditoria`, `revisão`, `conferir`;
 - **Observabilidade**: o evento `step` do router no trace/stream carrega a rota (`route`) e, quando houver, o motivo curto da triagem (`reason`, truncado em 200 chars); `GET /api/graph` mostra `router` + nós de subgrafo;
 - **Sem cap de tokens na triagem**: o Qwen4 é raciocinante — teto baixo de tokens é consumido pelo thinking e a resposta vem vazia (descoberto no e2e).
 
-Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente. A rota `orchestrator` está detalhada em [Orquestração multiagente](#orquestração-multiagente).
+Adicionar um subgrafo novo = uma entrada no `SUBGRAPH_REGISTRY` (a lógica de roteamento não muda). A tool `deep_research` permanece disponível no registro de tools para uso em laço pelo agente. As rotas `orchestrator` e `validation` estão detalhadas em [Orquestração multiagente](#orquestração-multiagente) e [Validação de implementação em worktrees](#validação-de-implementação-em-worktrees).
 
 ## Configuração
 
@@ -104,6 +111,15 @@ Variáveis principais (`.env`):
 | `ORCHESTRATOR_MAX_SUBTASKS` | máximo de subtarefas aceitas no plano (padrão `6`; acima disso → fallback `generalista`) |
 | `ORCHESTRATOR_MAX_PARALLEL` | subtarefas despachadas em paralelo por rodada (padrão `3`) |
 | `ORCHESTRATOR_MAX_TOOL_CALLS` | orçamento de chamadas de ferramenta por worker (padrão `6`) |
+| `VALIDATION_WORKTREE_ROOT` | raiz dos worktrees descartáveis (padrão `~/.darwin/worktrees`; fora do working tree do repo) |
+| `VALIDATION_DEFAULT_BASE` | base sugerida para o diff quando o usuário não informa (padrão `origin/develop`, com fallback por branch padrão/`impl^`) |
+| `VALIDATION_MAX_REQUIREMENTS` | máximo de requisitos avaliados (padrão `12`; excedente vira limitação) |
+| `VALIDATION_MAX_PARALLEL` | máximo de inspetores/adversários em paralelo por rodada (padrão `3`) |
+| `VALIDATION_MAX_TOOL_CALLS` | orçamento de ferramentas por papel de validação (padrão `6`) |
+| `VALIDATION_MAX_CHECKS` | máximo de comandos de verificação propostos pelo testador (padrão `5`) |
+| `VALIDATION_COMMAND_TIMEOUT` | timeout por comando de verificação em segundos (padrão `120`) |
+| `VALIDATION_EXECUTE_CHECKS` | `false` desliga a fase de verificações executáveis (só validação estática) |
+| `VALIDATION_MAX_DIFF_CHARS` | máximo de caracteres do diff incluído no contexto (padrão `20000`) |
 
 > Em workspace do LangSmith baseado em agentes, **não** defina `LANGSMITH_PROJECT`/`LANGCHAIN_PROJECT` junto com `LANGSMITH_AGENT_ID` — o SDK rejeita a combinação.
 
@@ -255,6 +271,59 @@ START -> planner -> supervisor --(Send por subtarefa pronta)--> worker --┐
 
 **Fora de escopo nesta mudança**: ferramentas mutantes com aprovação dentro de workers paralelos (exigirá executor serial), checkpointer durável para orquestração, dossiê da orquestração em arquivo, UI dedicada de planejamento e streaming token a token dos workers.
 
+## Validação de implementação em worktrees
+
+A rota `validation` (`src/darwin/validation.py`, `src/darwin/worktrees.py`) atende pedidos para **validar/verificar/auditar uma implementação git** (branch, tag ou commit identificável) contra requisitos em uma spec/change do OpenSpec no repositório ou descritos na própria mensagem. Exemplo: *"valide a branch feature/x contra a change foo"*. Revisão genérica de código sem alvo/fonte identificável continua no agente ReAct; o pedido pode pausar para aprovação de verificações executáveis.
+
+**Entrada e worktree**:
+
+- O nó `intake` extrai o pedido estruturado (`implementation_ref`, `base_ref`, `requirements_source`) e resolve deterministicamente as refs git e a fonte **antes** de criar qualquer worktree; ref inválida/iniciada por `-`, fonte inexistente ou pedido não reconhecido encerra o turno com mensagem explicativa, sem worktree e sem executar nada.
+- A base padrão configurável (`VALIDATION_DEFAULT_BASE`, padrão `origin/develop`) cai em `develop` → `origin/main` → `main` → commit pai (`impl^`) e é registrada no relatório.
+- Worktree próprio por execução em HEAD **destacado** (`git worktree add --detach`) no commit exato, sob `VALIDATION_WORKTREE_ROOT` (não pode ficar dentro do working tree do repo). A árvore principal, branches e índice não são alterados; só o código commitado é avaliado (alterações não commitadas ficam registradas nas limitações).
+- Ao final — sucesso, reprovação, erro ou retomada após aprovação/recusa — o worktree é removido com `git worktree remove --force` + `git worktree prune`; se a remoção falhar, o caminho retido vira limitação no relatório.
+
+**Papéis e ferramentas** (`VALIDATION_ROLES`) — todos com allowlist somente leitura fechada sobre o worktree (`make_scoped_read_tools`: `read_file`, `list_dir`, `find_files`, `grep_files`), orçamento `VALIDATION_MAX_TOOL_CALLS` e nenhuma ferramenta mutante, web ou sandbox:
+
+| Papel | Responsabilidade |
+| --- | --- |
+| `requisitos` | normaliza requisitos de texto livre em itens atômicos (`R1..Rn`), validados estritamente; fontes OpenSpec usam parser determinístico de blocos `### Requirement:`/`#### Scenario:` |
+| `testador` | lê manifestos/configs do worktree e propõe até `VALIDATION_MAX_CHECKS` comandos de verificação vinculados a requisitos |
+| `inspetor` | avalia cada requisito contra diff/código do worktree e devolve `supported`/`contradicted`/`insufficient` com citações `caminho:linha` válidas |
+| `adversario` | após o inspetor, tenta refutar cada requisito devolvendo `no_gap`/`gap`/`uncertain` (um `gap` só vale com citação válida) |
+
+Requisições de tool fora da allowlist viram erro devolvido ao modelo; orçamento esgotado força resumo sem ferramentas; falha de um requisito/agente fica isolada sem derrubar os demais. Truncamento de requisitos, extração degradada ou citações inválidas viram limitações e impedem o veredito global `aprovado`.
+
+**Gate de aprovação e execução de verificações**:
+
+- Se o testador propõe checks, o grafo pausa em um único `interrupt` `validation_approval` com `commit`, `base` e `commands` (`{id, command, requirements, rationale}`); **uma decisão** (modal na web ou prompt `s/n` no CLI) aprova ou recusa todos os comandos. Sem checks (ou `VALIDATION_EXECUTE_CHECKS=false`), a pausa é pulada.
+- Aprovados: os comandos rodam em sequência com `cwd` no worktree via `execute_command` (`src/darwin/terminal.py`), timeout `VALIDATION_COMMAND_TIMEOUT` com kill da árvore de processos, ambiente filho sem `API_KEY`/`TOKEN`/`SECRET`/`PASSWORD`, saída truncada em 20 000 chars e auditoria JSON lines em `TERMINAL_AUDIT_LOG` com `surface="validation"` e `run_id`.
+- Recusados: nada é executado; todos os checks ficam `rejected` e a validação segue para a análise estática.
+- Resultado por check: `passed` (exit 0) / `failed` (exit ≠ 0) / `timeout` / `rejected`.
+
+**Juiz determinístico e relatório**:
+
+- O nó `judge` (sem LLM) classifica cada requisito como `conforme`, `nao_conforme` ou `inconclusivo`: check vinculado com `failed`/`timeout`, inspetor `contradicted` com citação ou adversário `gap` com citação → `nao_conforme`; `conforme` exige inspetor `complete`/`supported` com evidência citada **e** adversário `complete`/`no_gap` **e** todos os checks vinculados `passed`; ausência/erro/incerteza/check recusado → `inconclusivo`.
+- Veredito global: `reprovado` se houver qualquer `nao_conforme`; `aprovado` somente se todos forem `conforme` e a extração for completa (`incomplete == False`); caso contrário `inconclusivo`.
+- O relatório Markdown determinístico (`# Relatório de validação`, `## Resultado`, `## Requisitos`, `## Verificações`, `## Limitações`) é salvo no workspace da thread como `validacao-<slug>-<run_id>.md`, truncado inline em 20 000 chars com ponteiro para o arquivo, e é a única `AIMessage` adicionada ao histórico do turno.
+
+**Observabilidade**: eventos custom `{"type": "validation", "stage", "status", "role?", "requirement_id?", "check_id?", "verdict?", "outcome?", "detail?", "counts?"}` (estágios `target`, `worktree`, `requirements`, `checks`, `check`, `inspect`, `challenge`, `verdict`, `cleanup`, `report`; `detail` truncado em 500 chars, sem ambiente nem caminhos absolutos do home). O servidor consome o grafo com `subgraphs=True` e reemite apenas esses eventos como SSE `validation` (sem a chave `type`) e no trace da thread; a UI mostra uma linha de progresso por estágio/requisito/check na timeline e no painel **Execução**.
+
+**Fora de escopo**: implementar/corrigir/commitar/mergear/pushar a implementação validada, buscar branches/PRs remotas, isolar em container Docker/rede (mitigação = worktree descartável + aprovação explícita + limites), aplicar specs OpenSpec ou loop conversacional de esclarecimento.
+
+Configuração (`.env`):
+
+```ini
+#VALIDATION_WORKTREE_ROOT=
+VALIDATION_DEFAULT_BASE=origin/develop
+VALIDATION_MAX_REQUIREMENTS=12
+VALIDATION_MAX_PARALLEL=3
+VALIDATION_MAX_TOOL_CALLS=6
+VALIDATION_MAX_CHECKS=5
+VALIDATION_COMMAND_TIMEOUT=120
+VALIDATION_EXECUTE_CHECKS=true
+VALIDATION_MAX_DIFF_CHARS=20000
+```
+
 ## Tools de arquivos
 
 Seis tools nativas para arquivos no host (`src/darwin/files.py`), com escopo restrito à **raiz do projeto** e ao **workspace de conversas** (`FILE_TOOLS_ROOT` opcional; fora do escopo — inclusive `..` e symlinks — erro amigável sem operação):
@@ -286,15 +355,15 @@ Bind em `127.0.0.1` (porta `DARWIN_WEB_PORT`, padrão 8000), sem auth — uso lo
 | --- | --- |
 | `POST /api/threads` · `GET /api/threads` | criar / listar threads |
 | `GET /api/threads/{id}/messages` | histórico + `pending_approval` |
-| `GET /api/threads/{id}/trace` | trace da thread (passos de nós/tools/subtarefas/aprovações, log acotado) |
-| `GET /api/graph` | estrutura do grafo (nós/arestas, condicionais marcadas) |
-| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `subtask`, `step`, `approval`, `done`, `error`) |
+| `GET /api/threads/{id}/trace` | trace da thread (passos de nós/tools/subtarefas/validação/aprovações, log acotado) |
+| `GET /api/graph` | estrutura do grafo (nós/arestas, condicionais marcadas; inclui `validation_run`) |
+| `POST /api/threads/{id}/messages` | chat em **SSE** (`token`, `reasoning`, `tool`, `subtask`, `validation`, `step`, `approval`, `done`, `error`) |
 | `POST /api/threads/{id}/approval` | retomar turno HITL (`{"approved": bool}`); 409 sem pendência |
 | `/` | frontend buildado (`web/dist`, quando existir) |
 
-Aprovações HITL (terminal e escrita/edição de arquivos) abrem **modal com preview** na UI; ao recarregar a thread, pendências são reabertas via `pending_approval`.
+Aprovações HITL (terminal, escrita/edição de arquivos e verificações da validação) abrem **modal com preview** na UI — para `validation_approval` o modal mostra título próprio, commit, base e cada comando com requisitos/justificativa em uma única decisão aprovar/recusar; ao recarregar a thread, pendências são reabertas via `pending_approval`.
 
-**Painéis** (abas): **Conversa** (chat com streaming), **Grafo** (visualização SVG própria do grafo do agente — arestas condicionais tracejadas, nó ativo destacado ao vivo) e **Execução** (linha do tempo de passos com previews expansíveis de argumentos/resultados das tools e de subtarefas do orquestrador — papel, status, objetivo e preview expansível).
+**Painéis** (abas): **Conversa** (chat com streaming), **Grafo** (visualização SVG própria do grafo do agente — arestas condicionais tracejadas, nó ativo destacado ao vivo) e **Execução** (linha do tempo de passos com previews expansíveis de argumentos/resultados das tools, subtarefas do orquestrador e estágios `validation` da validação — papel/id, status e detalhe expansível).
 
 A observabilidade é **autônoma**: grafo, eventos ao vivo e trace por thread saem do próprio Darwin — o LangSmith segue opcional (`LANGSMITH_TRACING`), não é mais necessário para ver o que o agente está fazendo.
 
@@ -333,7 +402,7 @@ uv run ruff check .
 uv run pytest -q
 ```
 
-Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chamada de ferramenta → observação → resposta), a memória por `thread_id`, o streaming do CLI, a tool `run_python` (com Docker mockado) e o orquestrador multiagente (validação do plano, despacho paralelo com `Send` e dependências, allowlist/orçamento dos workers, síntese com fallback e eventos `subtask`).
+Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chamada de ferramenta → observação → resposta), a memória por `thread_id`, o streaming do CLI, a tool `run_python` (com Docker mockado), o orquestrador multiagente (validação do plano, despacho paralelo com `Send` e dependências, allowlist/orçamento dos workers, síntese com fallback e eventos `subtask`) e a validação em worktrees (gestor de worktrees em repo temporário, papéis com escopo/orçamento, gate `validation_approval` aprovado/recusado, check com timeout/ambiente sem segredos/auditoria, inspetor/adversario com citações validadas, juiz determinístico, relatório e eventos SSE/trace).
 
 ## Repositório, CI e CD
 

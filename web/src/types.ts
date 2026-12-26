@@ -10,13 +10,25 @@ export interface ApiMessage {
   content: string;
 }
 
-/** Payload do evento `approval` (interrupts terminal_approval/file_approval). */
+/** Comando proposto pelo gate de validação (`validation_approval`). */
+export interface ApprovalCommand {
+  id?: string;
+  command: string;
+  requirements?: string[];
+  rationale?: string;
+}
+
+/** Payload do evento `approval` (terminal_approval/file_approval/validation_approval). */
 export interface ApprovalPayload {
   type: string;
   command?: string;
   operation?: string;
   path?: string;
   preview?: string | { old?: string; new?: string; occurrences?: number };
+  // Gate de validação (aditivos)
+  commit?: string;
+  base?: string;
+  commands?: ApprovalCommand[];
 }
 
 export interface HistoryResponse {
@@ -42,6 +54,13 @@ export interface TraceStep {
   objective?: string;
   depends_on?: string[];
   preview?: string;
+  // Passos `validation` (aditivos)
+  stage?: string;
+  requirement_id?: string;
+  check_id?: string;
+  verdict?: string;
+  outcome?: string;
+  detail?: string;
 }
 
 /** Estrutura do grafo (GET /api/graph). */

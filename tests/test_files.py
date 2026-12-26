@@ -16,6 +16,7 @@ from darwin.files import (
     find_files,
     grep_files,
     list_dir,
+    make_scoped_read_tools,
     read_file,
     resolve_in_scope,
     write_file,
@@ -291,3 +292,87 @@ def test_edit_file_rejected(sandbox_root: Path, monkeypatch: pytest.MonkeyPatch)
 
     assert "REJEITADA" in result
     assert "linha 1" in (sandbox_root / "src" / "a.py").read_text(encoding="utf-8")  # intacto
+
+
+# --------------------------------------------------------------------------
+# Tools com escopo no worktree (validacao-implementacao, task 1.2)
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def scoped_root(tmp_path: Path) -> Path:
+    root = tmp_path / "worktree"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("linha 1\nlinha 2\n", encoding="utf-8")
+    (root / ".git").mkdir()
+    (root / ".git" / "config").write_text("x", encoding="utf-8")
+    return root
+
+
+def test_scoped_tools_expose_only_read_only_tools(scoped_root: Path) -> None:
+    tools = make_scoped_read_tools(scoped_root)
+    assert set(tools) == {"read_file", "list_dir", "find_files", "grep_files"}
+    assert all(not hasattr(tool, "interrupt") for tool in tools.values())
+    assert {"write_file", "edit_file", "run_terminal", "run_python"}.isdisjoint(tools)
+
+
+def test_scoped_read_file_reads_inside_root(scoped_root: Path) -> None:
+    tools = make_scoped_read_tools(scoped_root)
+    result = tools["read_file"].invoke({"path": "src/app.py"})
+    assert "[read: ok] src/app.py" in result
+    assert "2: linha 2" in result
+
+
+def test_scoped_tools_block_traversal_and_absolute_outside(
+    scoped_root: Path, tmp_path: Path
+) -> None:
+    tools = make_scoped_read_tools(scoped_root)
+    outside = tmp_path / "fora.txt"
+    outside.write_text("segredo", encoding="utf-8")
+
+    traversal = tools["read_file"].invoke({"path": "../fora.txt"})
+    absolute = tools["read_file"].invoke({"path": str(outside)})
+    list_outside = tools["list_dir"].invoke({"path": str(tmp_path)})
+
+    assert "fora do escopo" in traversal
+    assert "fora do escopo" in absolute
+    assert "fora do escopo" in list_outside
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink no Windows exige privilégio")
+def test_scoped_tools_block_symlink_escape(scoped_root: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "segredo.txt").write_text("s", encoding="utf-8")
+    (scoped_root / "link").symlink_to(outside, target_is_directory=True)
+
+    result = make_scoped_read_tools(scoped_root)["read_file"].invoke(
+        {"path": "link/segredo.txt"}
+    )
+
+    assert "fora do escopo" in result
+
+
+def test_scoped_search_tools_work_and_ignore_control_dirs(scoped_root: Path) -> None:
+    tools = make_scoped_read_tools(scoped_root)
+
+    listed = tools["list_dir"].invoke({"path": "."})
+    assert "[list: ok]" in listed and "src" in listed
+
+    found = tools["find_files"].invoke({"pattern": "*.py"})
+    assert "src/app.py" in found
+
+    config = tools["find_files"].invoke({"pattern": "config"})
+    assert "nenhum arquivo" in config  # .git ignorado
+
+    grepped = tools["grep_files"].invoke({"pattern": "linha 2"})
+    assert "src/app.py:2: linha 2" in grepped
+
+
+def test_scoped_tools_do_not_use_global_roots(
+    scoped_root: Path, sandbox_root: Path
+) -> None:
+    # O global aponta para sandbox_root; o escopo deve ler apenas scoped_root.
+    tools = make_scoped_read_tools(scoped_root)
+    result = tools["read_file"].invoke({"path": "README.md"})
+    assert "não encontrado" in result

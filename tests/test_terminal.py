@@ -49,7 +49,7 @@ def _patch_popen(monkeypatch: pytest.MonkeyPatch, proc: FakeProc) -> dict:
         return proc
 
     monkeypatch.setattr(terminal.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(terminal, "_kill_tree", lambda pid: calls["kill"].append(pid))
+    monkeypatch.setattr(terminal, "kill_tree", lambda pid: calls["kill"].append(pid))
     return calls
 
 
@@ -135,7 +135,7 @@ def test_child_env_strips_secret_variables(monkeypatch) -> None:
     monkeypatch.setenv("MY_PASSWORD", "123")
     monkeypatch.setenv("PATH", "C:\\bin")
 
-    env = terminal._child_env()
+    env = terminal.child_env()
 
     assert "NVIDIA_API_KEY" not in env
     assert "LANGSMITH_TOKEN" not in env
@@ -167,3 +167,93 @@ def test_audit_failure_does_not_break_execution(monkeypatch, tmp_path: Path) -> 
     result = run_terminal.invoke({"command": "echo oi"})
 
     assert "[terminal: ok]" in result  # auditoria é best-effort
+
+
+# --------------------------------------------------------------------------
+# execute_command reutilizável (validação em worktrees, task 2.1)
+# --------------------------------------------------------------------------
+
+
+def test_execute_command_uses_alternative_cwd(monkeypatch, tmp_path: Path) -> None:
+    seen: dict = {}
+
+    def fake_popen(command, **kwargs):
+        seen["command"] = command
+        seen["kwargs"] = kwargs
+        return FakeProc(returncode=0, output="ok\n")
+
+    monkeypatch.setattr(terminal.subprocess, "Popen", fake_popen)
+
+    code, output = terminal.execute_command("echo oi", 10, cwd=tmp_path)
+
+    assert code == 0
+    assert output == "ok\n"
+    assert seen["command"] == "echo oi"
+    assert seen["kwargs"]["cwd"] == str(tmp_path)
+
+
+def test_execute_command_without_cwd_keeps_default(monkeypatch) -> None:
+    seen: dict = {}
+
+    def fake_popen(command, **kwargs):
+        seen["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(terminal.subprocess, "Popen", fake_popen)
+
+    terminal.execute_command("echo oi", 10)
+
+    assert "cwd" not in seen["kwargs"]
+
+
+def test_execute_command_runs_in_real_directory(tmp_path: Path) -> None:
+    command = "cd" if os.name == "nt" else "pwd"
+
+    code, output = terminal.execute_command(command, 20, cwd=tmp_path)
+
+    assert code == 0
+    assert tmp_path.name in output
+
+
+def test_execute_command_timeout_kills_tree(monkeypatch) -> None:
+    killed: list = []
+    monkeypatch.setattr(terminal, "kill_tree", lambda pid: killed.append(pid))
+    monkeypatch.setattr(
+        terminal.subprocess, "Popen", lambda command, **kwargs: FakeProc(timeout_exc=True)
+    )
+
+    code, output = terminal.execute_command("demorado", 1)
+
+    assert code is None
+    assert output == ""
+    assert killed == [4242]
+
+
+def test_audit_command_records_surface_and_run_id(monkeypatch, audit_path: Path) -> None:
+    from darwin.config import get_settings
+
+    terminal.audit_command(
+        get_settings(),
+        "pytest -q",
+        "aprovado",
+        0,
+        surface="validation",
+        run_id="run-42",
+    )
+
+    entry = _audit_entries(audit_path)[0]
+    assert entry["command"] == "pytest -q"
+    assert entry["decision"] == "aprovado"
+    assert entry["result"] == 0
+    assert entry["surface"] == "validation"
+    assert entry["run_id"] == "run-42"
+
+
+def test_run_terminal_audit_keeps_original_fields(monkeypatch, audit_path: Path) -> None:
+    _patch_interrupt(monkeypatch, True)
+    _patch_popen(monkeypatch, FakeProc())
+
+    run_terminal.invoke({"command": "dir"})
+
+    entry = _audit_entries(audit_path)[0]
+    assert set(entry) == {"ts", "command", "decision", "result"}

@@ -37,6 +37,18 @@ type LivePart =
       status: string;
       preview: string;
     }
+  | {
+      kind: "validation";
+      key: string;
+      stage: string;
+      status: string;
+      role: string;
+      requirementId: string;
+      checkId: string;
+      verdict: string;
+      outcome: string;
+      detail: string;
+    }
   | { kind: "text"; content: string };
 
 type View = "chat" | "graph" | "trace";
@@ -55,6 +67,18 @@ function strField(data: Record<string, unknown>, key: string): string | undefine
 function strArrayField(data: Record<string, unknown>, key: string): string[] {
   const value = data[key];
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Agrupa eventos `validation` ao vivo por estágio + requisito/check. */
+function validationKey(data: Record<string, unknown>): string {
+  const stage = strField(data, "stage") ?? "validation";
+  const requirementId = strField(data, "requirement_id") ?? "";
+  const checkId = strField(data, "check_id") ?? "";
+  if (stage === "check") return `check:${checkId}`;
+  if (stage === "inspect") return `inspect:${requirementId}`;
+  if (stage === "challenge") return `challenge:${requirementId}`;
+  if (stage === "verdict") return requirementId ? `verdict:${requirementId}` : "verdict:global";
+  return stage;
 }
 
 /** Texto completo das partes de texto ao vivo (vira a mensagem no `done`). */
@@ -168,6 +192,42 @@ export default function App() {
       };
     } else {
       next.push({ kind: "subtask", id, role, objective, dependsOn, status, preview });
+    }
+    setPartsBoth(next);
+  }
+
+  /** Eventos `validation` (stage/status/role/ids) atualizam a linha pela chave. */
+  function upsertValidation(
+    key: string,
+    fields: {
+      stage: string;
+      status: string;
+      role: string;
+      requirementId: string;
+      checkId: string;
+      verdict: string;
+      outcome: string;
+      detail: string;
+    },
+  ) {
+    const cur = partsRef.current ?? [];
+    const idx = cur.findIndex((p) => p.kind === "validation" && p.key === key);
+    const next = [...cur];
+    if (idx >= 0 && next[idx].kind === "validation") {
+      const part = next[idx] as Extract<LivePart, { kind: "validation" }>;
+      next[idx] = {
+        ...part,
+        stage: fields.stage || part.stage,
+        status: fields.status || part.status,
+        role: fields.role || part.role,
+        requirementId: fields.requirementId || part.requirementId,
+        checkId: fields.checkId || part.checkId,
+        verdict: fields.verdict || part.verdict,
+        outcome: fields.outcome || part.outcome,
+        detail: fields.detail || part.detail,
+      };
+    } else {
+      next.push({ kind: "validation", key, ...fields });
     }
     setPartsBoth(next);
   }
@@ -299,6 +359,30 @@ export default function App() {
               preview,
             });
           }
+        } else if (event === "validation") {
+          const fields = {
+            stage: strField(data, "stage") ?? "",
+            status: strField(data, "status") ?? "",
+            role: strField(data, "role") ?? "",
+            requirementId: strField(data, "requirement_id") ?? "",
+            checkId: strField(data, "check_id") ?? "",
+            verdict: strField(data, "verdict") ?? "",
+            outcome: strField(data, "outcome") ?? "",
+            detail: strField(data, "detail") ?? "",
+          };
+          upsertValidation(validationKey(data), fields);
+          appendTrace({
+            ts: new Date().toISOString(),
+            type: "validation",
+            stage: fields.stage,
+            status: fields.status,
+            role: fields.role,
+            requirement_id: fields.requirementId,
+            check_id: fields.checkId,
+            verdict: fields.verdict,
+            outcome: fields.outcome,
+            detail: fields.detail,
+          });
         } else if (event === "approval") {
           finished = true;
           appendTrace({
@@ -639,6 +723,9 @@ function LiveParts({ parts }: { parts: LivePart[] }) {
         if (part.kind === "subtask") {
           return <SubtaskRow key={i} part={part} />;
         }
+        if (part.kind === "validation") {
+          return <ValidationRow key={part.key} part={part} />;
+        }
         return (
           <div key={i}>
             <div className="mb-1 font-mono text-[10px] font-medium tracking-widest text-[var(--oc-text-faint)] uppercase">
@@ -698,6 +785,84 @@ function ToolRow({ part }: { part: Extract<LivePart, { kind: "tool" }> }) {
         <pre className="mx-2 mb-2 max-h-56 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
           {preview}
         </pre>
+      )}
+    </div>
+  );
+}
+
+const VALIDATION_OK_STATUSES = new Set([
+  "resolved",
+  "ready",
+  "complete",
+  "approved",
+  "passed",
+  "outcome",
+]);
+const VALIDATION_RUNNING_STATUSES = new Set(["start", "proposed"]);
+const VALIDATION_WARN_STATUSES = new Set(["skipped", "degraded", "warning"]);
+
+function validationDot(status: string): string {
+  if (VALIDATION_OK_STATUSES.has(status)) return "bg-[var(--oc-success)]";
+  if (VALIDATION_RUNNING_STATUSES.has(status)) {
+    return "animate-pulse bg-[var(--oc-accent-text)]";
+  }
+  if (VALIDATION_WARN_STATUSES.has(status)) return "bg-[#f2cf76]";
+  return "bg-[var(--oc-danger)]";
+}
+
+/** Linha de validação em worktree: estágio, papel/ids, status e preview. */
+function ValidationRow({ part }: { part: Extract<LivePart, { kind: "validation" }> }) {
+  const [open, setOpen] = useState(false);
+  const ids = [
+    part.role,
+    part.requirementId ? `[${part.requirementId}]` : "",
+    part.checkId ? `[${part.checkId}]` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const result = part.verdict || part.outcome;
+  return (
+    <div className="rounded-[var(--oc-radius-row)] border border-[var(--oc-border)] bg-[var(--oc-layer-01)]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--oc-overlay-hover)]"
+      >
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 10 10"
+          fill="none"
+          aria-hidden="true"
+          className={`shrink-0 text-[var(--oc-text-faint)] transition-transform ${open ? "rotate-90" : ""}`}
+        >
+          <path
+            d="M3.5 2l3 3-3 3"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span className={`size-1.5 shrink-0 rounded-full ${validationDot(part.status)}`} />
+        <span className="shrink-0 rounded-[var(--oc-radius-row)] bg-[var(--oc-layer-03)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--oc-text-muted)]">
+          validation · {part.stage || "?"}
+        </span>
+        <span className="truncate font-mono text-xs text-[var(--oc-text-base)]">
+          {ids || part.stage}
+        </span>
+        <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--oc-text-faint)]">
+          {[part.status, result].filter(Boolean).join(" · ")}
+        </span>
+      </button>
+      {open && (
+        <div className="mx-2 mb-2 space-y-2">
+          {part.detail && (
+            <pre className="max-h-56 overflow-y-auto overscroll-contain rounded-[var(--oc-radius-row)] bg-[var(--oc-bg-deep)] p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#dbdbdb]">
+              {part.detail}
+            </pre>
+          )}
+        </div>
       )}
     </div>
   );

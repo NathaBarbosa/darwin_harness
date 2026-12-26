@@ -2,7 +2,9 @@
 
 O nó ``router`` do grafo principal usa :func:`triage_task` para encaminhar a
 tarefa ao destino adequado: o subgrafo ``deep_research``, o subgrafo
-``orchestrator`` (multiagente) ou o agente ReAct normal (``agent``).
+``orchestrator`` (multiagente), o subgrafo ``validation`` (validação de
+implementação git em worktree contra requisitos) ou o agente ReAct normal
+(``agent``).
 
 Triagem semântica (design D1-D4):
 
@@ -36,6 +38,7 @@ from .orchestrator import AGENT_SPECS, MUTATING_TOOLS
 AGENT_ROUTE = "agent"
 RESEARCH_ROUTE = "deep_research"
 ORCHESTRATOR_ROUTE = "orchestrator"
+VALIDATION_ROUTE = "validation"
 
 TASK_MAX_CHARS = 4000
 REASON_MAX_CHARS = 200
@@ -100,6 +103,17 @@ _ROUTE_SYNONYMS: dict[str, str] = {
     "orquestração": ORCHESTRATOR_ROUTE,
     "multiagent": ORCHESTRATOR_ROUTE,
     "multi_agent": ORCHESTRATOR_ROUTE,
+    VALIDATION_ROUTE: VALIDATION_ROUTE,
+    "validate": VALIDATION_ROUTE,
+    "validacao": VALIDATION_ROUTE,
+    "validação": VALIDATION_ROUTE,
+    "validar": VALIDATION_ROUTE,
+    "verify": VALIDATION_ROUTE,
+    "audit": VALIDATION_ROUTE,
+    "auditoria": VALIDATION_ROUTE,
+    "revisao": VALIDATION_ROUTE,
+    "revisão": VALIDATION_ROUTE,
+    "conferir": VALIDATION_ROUTE,
 }
 
 _FALLBACK_ORCHESTRATION_TOKENS = (
@@ -108,6 +122,15 @@ _FALLBACK_ORCHESTRATION_TOKENS = (
     "multiag",
     "multi-agent",
     "multi_agent",
+)
+
+_FALLBACK_VALIDATION_TOKENS = (
+    "validation",
+    "validacao",
+    "validação",
+    "validar",
+    "audit",
+    "auditoria",
 )
 
 
@@ -159,7 +182,7 @@ def build_triage_prompt(max_subtasks: int = 6) -> str:
     mutating = ", ".join(sorted(MUTATING_TOOLS))
     return (
         "Você é o triador de tarefas do Darwin. Decida para onde rotear a mensagem "
-        "do usuário entre `agent`, `deep_research` e `orchestrator`.\n"
+        "do usuário entre `agent`, `deep_research`, `orchestrator` e `validation`.\n"
         "Papéis de agente disponíveis para orquestração (somente leitura):\n"
         f"{roles}\n"
         "Ferramentas COM aprovação humana, indisponíveis a workers paralelos: "
@@ -180,10 +203,16 @@ def build_triage_prompt(max_subtasks: int = 6) -> str:
         "ganho claro; na dúvida, escolha `agent`.\n"
         "- `deep_research`: a mensagem pede uma pesquisa profunda/ampla na web "
         "que gera um relatório com fontes.\n"
+        "- `validation`: o pedido é validar/verificar/auditar uma implementação "
+        "git (branch, tag ou commit identificável) contra requisitos (spec/change "
+        "OpenSpec no repositório ou requisitos descritos na própria mensagem). "
+        "Pode pausar para aprovação de verificações; revisão genérica de código "
+        "sem alvo/fonte identificável, conversa ou tarefa comum continuam em "
+        "`agent`.\n"
         "Responda APENAS com um objeto JSON válido, sem texto fora do JSON, no "
         "formato:\n"
-        '{"route":"agent|deep_research|orchestrator","reason":"<frase curta no '
-        'idioma da tarefa>"}'
+        '{"route":"agent|deep_research|orchestrator|validation","reason":"<frase '
+        'curta no idioma da tarefa>"}'
     )
 
 
@@ -252,6 +281,8 @@ def _fallback_route_from_text(text: str) -> str:
         return RESEARCH_ROUTE
     if any(token in lowered for token in _FALLBACK_ORCHESTRATION_TOKENS):
         return ORCHESTRATOR_ROUTE
+    if any(token in lowered for token in _FALLBACK_VALIDATION_TOKENS):
+        return VALIDATION_ROUTE
     return AGENT_ROUTE
 
 
@@ -317,6 +348,7 @@ __all__ = [
     "AGENT_ROUTE",
     "ORCHESTRATOR_ROUTE",
     "RESEARCH_ROUTE",
+    "VALIDATION_ROUTE",
     "RouteDecision",
     "build_triage_prompt",
     "decide_route",

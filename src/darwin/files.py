@@ -33,7 +33,7 @@ import re
 from fnmatch import fnmatch
 from pathlib import Path
 
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 from langgraph.types import interrupt
 
 from .config import get_settings
@@ -360,12 +360,170 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
     return f"[edit: ok] '{rel}': {applied} substituição(ões) aplicada(s)"
 
 
+def _resolve_in_root(root: Path, raw: str) -> Path | str:
+    """Resolve ``raw`` dentro de ``root`` (raiz já resolvida); erro em escape."""
+    candidate = Path(str(raw)).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        return f"Erro: não foi possível resolver o caminho '{raw}': {exc}"
+    if resolved == root or resolved.is_relative_to(root):
+        return resolved
+    return f"Erro: caminho fora do escopo permitido (worktree da validação): '{raw}'"
+
+
+def make_scoped_read_tools(root: Path) -> dict[str, BaseTool]:
+    """Tools somente leitura fechadas sobre ``root`` (worktree da validação).
+
+    Mesmos nomes, parâmetros e formatação das tools globais de leitura, mas o
+    escopo é apenas a raiz informada (caminhos absolutos, ``..`` e symlinks
+    que escapem são recusados). Não expõe nenhuma tool de escrita/execução.
+    """
+    base = Path(root).expanduser().resolve()
+
+    def _display(target: Path) -> str:
+        try:
+            rel = target.relative_to(base).as_posix()
+        except ValueError:
+            return str(target)
+        return rel or "."
+
+    @tool
+    def read_file(path: str, offset: int = 0, limit: int = READ_DEFAULT_LIMIT) -> str:
+        """Lê um arquivo de texto do worktree com paginação por linha (somente leitura).
+
+        Args:
+            path: Caminho do arquivo relativo à raiz do worktree.
+            offset: Número da linha (0-based) onde começar a ler.
+            limit: Máximo de linhas a devolver (padrão 500).
+        """
+        target = _resolve_in_root(base, path)
+        if isinstance(target, str):
+            return target
+        display = _display(target)
+        if not target.exists():
+            return f"Erro: arquivo não encontrado: {display}"
+        if not target.is_file():
+            return f"Erro: não é um arquivo: {display}"
+        content = _read_text(target)
+        if content is None:
+            return f"Erro: arquivo não textual (binário): {display}"
+        lines = content.splitlines()
+        offset = max(0, offset)
+        limit = max(1, limit)
+        selected = lines[offset : offset + limit]
+        if not selected:
+            return f"[read: ok] {display}: nenhuma linha a partir de {offset} (arquivo tem {len(lines)} linhas)"
+        numbered = "\n".join(f"{offset + i + 1}: {line}" for i, line in enumerate(selected))
+        header = f"[read: ok] {display} (linhas {offset + 1}-{offset + len(selected)} de {len(lines)})"
+        return _truncate_output(f"{header}\n{numbered}")
+
+    @tool
+    def list_dir(path: str = ".") -> str:
+        """Lista as entradas de um diretório do worktree: nome e tipo (somente leitura).
+
+        Args:
+            path: Caminho do diretório relativo à raiz do worktree.
+        """
+        target = _resolve_in_root(base, path)
+        if isinstance(target, str):
+            return target
+        display = _display(target)
+        if not target.exists():
+            return f"Erro: caminho não existe: {display}"
+        if not target.is_dir():
+            return f"Erro: não é um diretório: {display}"
+        try:
+            entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
+        except OSError as exc:
+            return f"Erro ao listar {display}: {exc}"
+        lines = [f"{'[dir] ' if p.is_dir() else '[arq] '}{p.name}" for p in entries[:MAX_RESULTS]]
+        truncated = len(entries) > MAX_RESULTS
+        header = f"[list: ok] {display} ({len(entries)} entradas{' — truncado' if truncated else ''}):"
+        return _truncate_output(header + "\n" + "\n".join(lines))
+
+    @tool
+    def find_files(pattern: str, path: str = ".") -> str:
+        """Busca arquivos por padrão glob de nome, recursivamente (somente leitura).
+
+        Args:
+            pattern: Padrão glob aplicado ao nome do arquivo (ex.: ``*.py``).
+            path: Diretório do worktree onde buscar.
+        """
+        target = _resolve_in_root(base, path)
+        if isinstance(target, str):
+            return target
+        display = _display(target)
+        if not target.is_dir():
+            return f"Erro: diretório não encontrado: {display}"
+        matches: list[str] = []
+        truncated = False
+        for file_path in _walk_files(target):
+            if fnmatch(file_path.name, pattern):
+                if len(matches) >= MAX_RESULTS:
+                    truncated = True
+                    break
+                matches.append(file_path.relative_to(target).as_posix())
+        if not matches:
+            return f"[find: ok] nenhum arquivo correspondente a '{pattern}'"
+        header = f"[find: ok] {len(matches)} arquivo(s) para '{pattern}'{' — truncado, há mais' if truncated else ''}:"
+        return _truncate_output(header + "\n" + "\n".join(matches))
+
+    @tool
+    def grep_files(pattern: str, path: str = ".") -> str:
+        """Busca um padrão regex no conteúdo de arquivos textuais do worktree (somente leitura).
+
+        Args:
+            pattern: Expressão regular a procurar.
+            path: Diretório do worktree onde buscar.
+        """
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            return f"Erro: regex inválida ('{pattern}'): {exc}"
+        target = _resolve_in_root(base, path)
+        if isinstance(target, str):
+            return target
+        display = _display(target)
+        if not target.is_dir():
+            return f"Erro: diretório não encontrado: {display}"
+        matches: list[str] = []
+        truncated = False
+        for file_path in _walk_files(target):
+            content = _read_text(file_path)
+            if content is None:
+                continue
+            rel = file_path.relative_to(target).as_posix()
+            for number, line in enumerate(content.splitlines(), start=1):
+                if regex.search(line):
+                    if len(matches) >= MAX_RESULTS:
+                        truncated = True
+                        break
+                    matches.append(f"{rel}:{number}: {line.strip()[:120]}")
+            if truncated:
+                break
+        if not matches:
+            return f"[grep: ok] nenhuma ocorrência de '{pattern}'"
+        header = f"[grep: ok] {len(matches)} ocorrência(s) de '{pattern}'{' — truncado, há mais' if truncated else ''}:"
+        return _truncate_output(header + "\n" + "\n".join(matches))
+
+    return {
+        "read_file": read_file,
+        "list_dir": list_dir,
+        "find_files": find_files,
+        "grep_files": grep_files,
+    }
+
+
 __all__ = [
     "allowed_roots",
     "edit_file",
     "find_files",
     "grep_files",
     "list_dir",
+    "make_scoped_read_tools",
     "read_file",
     "resolve_in_scope",
     "write_file",
