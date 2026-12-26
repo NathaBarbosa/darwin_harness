@@ -40,7 +40,7 @@ def _patch_interrupt(monkeypatch: pytest.MonkeyPatch, decision) -> list:
     """Mocka interrupt registrando payloads; devolve a lista."""
     seen: list = []
 
-    def fake_interrupt(payload):  # noqa: ANN001, ANN202
+    def fake_interrupt(payload):
         seen.append(payload)
         return decision
 

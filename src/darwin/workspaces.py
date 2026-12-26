@@ -59,4 +59,4 @@ def resolve_thread_id() -> str | None:
         return None
 
 
-__all__ = ["sanitize_thread_id", "resolve_thread_workspace", "resolve_thread_id"]
+__all__ = ["resolve_thread_id", "resolve_thread_workspace", "sanitize_thread_id"]

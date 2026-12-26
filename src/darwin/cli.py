@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 import uuid
 from typing import Any
@@ -30,10 +31,8 @@ def configure_output_encoding() -> None:
     ``reconfigure`` (contextos embarcados) sao tolerados.
     """
     for stream in (sys.stdout, sys.stderr):
-        try:
+        with contextlib.suppress(AttributeError, ValueError, OSError):
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, ValueError, OSError):
-            pass
 
 
 def build_run_config(thread_id: str, settings: Settings) -> dict[str, Any]:
@@ -70,14 +69,10 @@ def extract_text(message: BaseMessage) -> str:
 
 def flush_tracing() -> None:
     """Garante que os traces pendentes sejam enviados antes de sair."""
-    try:
+    with contextlib.suppress(Exception):
         wait_for_all_tracers()
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         Client().flush()
-    except Exception:
-        pass
 
 
 def prompt_approval(payload: dict) -> bool:

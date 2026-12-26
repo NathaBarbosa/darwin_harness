@@ -42,7 +42,7 @@ def _install_fake_docker(
     """Patcher `which`/`subprocess.run`; retorna a lista de chamadas (cmd, kwargs)."""
     calls: list[tuple[list[str], dict]] = []
 
-    def fake_run(cmd, **kwargs):  # noqa: ANN001
+    def fake_run(cmd, **kwargs):
         cmd = list(cmd)
         calls.append((cmd, kwargs))
         if cmd[:2] == ["docker", "run"]:

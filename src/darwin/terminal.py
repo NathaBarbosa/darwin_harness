@@ -21,11 +21,12 @@ compatíveis com cmd (``dir`` em vez de ``ls``).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -93,10 +94,8 @@ def _execute(command: str, timeout: int) -> tuple[int | None, str]:
         output, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_tree(proc.pid)
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            pass
         return None, ""
     return proc.returncode, output or ""
 
@@ -107,7 +106,7 @@ def _audit(settings, command: str, decision: str, result: str | int) -> None:
         path = Path(settings.terminal_audit_log).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
             "command": command,
             "decision": decision,
             "result": result,

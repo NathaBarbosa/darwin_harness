@@ -36,12 +36,12 @@ class FakeGraph:
         self.stream_payloads: list = []
         self._calls = 0
 
-    def stream(self, payload, config=None, stream_mode=None):  # noqa: ANN001, ANN202
+    def stream(self, payload, config=None, stream_mode=None):
         self.stream_payloads.append(payload)
         self._calls += 1
         return iter(())  # sem chunks de mensagem
 
-    def get_state(self, config):  # noqa: ANN001, ANN202
+    def get_state(self, config):
         if self._calls <= self.rounds:
             return FakeState(
                 [AIMessage(content="resposta final")],

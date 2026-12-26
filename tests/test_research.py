@@ -28,10 +28,10 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001, ANN202
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -88,12 +88,12 @@ def web_mocks(monkeypatch: pytest.MonkeyPatch):
     """Mocka search_results/fetch_page no módulo research (sem rede)."""
     state = {"search_error": None, "fetch_error": None, "fetch_text": "texto da página."}
 
-    def fake_search(query, max_results=5):  # noqa: ANN001, ANN202
+    def fake_search(query, max_results=5):
         if state["search_error"]:
             return [], state["search_error"]
         return list(SEARCH_RESULTS), None
 
-    def fake_fetch(url):  # noqa: ANN001, ANN202
+    def fake_fetch(url):
         if state["fetch_error"]:
             return "", state["fetch_error"]
         return state["fetch_text"], None
@@ -118,7 +118,7 @@ def _patch_llm(monkeypatch: pytest.MonkeyPatch, model: ScriptedChatModel) -> Non
 # --------------------------------------------------------------------------
 
 
-def test_researcher_stops_and_synthesizes(web_mocks) -> None:  # noqa: ANN001
+def test_researcher_stops_and_synthesizes(web_mocks) -> None:
     model = ScriptedChatModel(
         responses=[
             _tool_call("web_search", {"query": "langgraph"}),
@@ -136,7 +136,7 @@ def test_researcher_stops_and_synthesizes(web_mocks) -> None:  # noqa: ANN001
     assert out["findings"][0]["url"] == "https://example.com/docs"
 
 
-def test_budget_exhaustion_still_synthesizes(web_mocks) -> None:  # noqa: ANN001
+def test_budget_exhaustion_still_synthesizes(web_mocks) -> None:
     model = ScriptedChatModel(
         responses=[
             _tool_call("web_search", {"query": "a"}, "c1"),
@@ -153,7 +153,7 @@ def test_budget_exhaustion_still_synthesizes(web_mocks) -> None:  # noqa: ANN001
     assert model.calls == 3  # researcher x2 + synthesizer (guard cortou o loop)
 
 
-def test_findings_excerpt_capped(web_mocks) -> None:  # noqa: ANN001
+def test_findings_excerpt_capped(web_mocks) -> None:
     web_mocks["fetch_text"] = "a" * 10_000
     model = ScriptedChatModel(
         responses=[
@@ -176,13 +176,13 @@ def test_findings_excerpt_capped(web_mocks) -> None:  # noqa: ANN001
 # --------------------------------------------------------------------------
 
 
-def test_deep_research_empty_task(tool_env) -> None:  # noqa: ANN001
+def test_deep_research_empty_task(tool_env) -> None:
     result = deep_research.invoke({"task": "   "})
     assert "task vazia" in result
 
 
 def test_deep_research_success_with_thread_workspace(
-    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks, tmp_path  # noqa: ANN001
+    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks, tmp_path
 ) -> None:
     model = ScriptedChatModel(
         responses=[
@@ -207,7 +207,7 @@ def test_deep_research_success_with_thread_workspace(
 
 
 def test_deep_research_without_thread_context(
-    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks  # noqa: ANN001
+    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks
 ) -> None:
     model = ScriptedChatModel(
         responses=[
@@ -225,7 +225,7 @@ def test_deep_research_without_thread_context(
 
 
 def test_deep_research_total_failure(
-    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks  # noqa: ANN001
+    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks
 ) -> None:
     web_mocks["search_error"] = "Erro: falha de rede na busca por 'x': sem rede"
     model = ScriptedChatModel(
@@ -244,7 +244,7 @@ def test_deep_research_total_failure(
 
 
 def test_deep_research_truncates_inline(
-    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks  # noqa: ANN001
+    tool_env, monkeypatch: pytest.MonkeyPatch, web_mocks
 ) -> None:
     model = ScriptedChatModel(
         responses=[

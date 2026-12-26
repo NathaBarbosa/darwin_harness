@@ -32,6 +32,7 @@ Configuracao via ambiente: ``SANDBOX_IMAGE``, ``SANDBOX_TIMEOUT``,
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -157,10 +158,8 @@ def _chown_for_sandbox(workspace: Path) -> None:
     1000); sem a posse, escritas no volume nomeado falham com PermissionError.
     No-op silencioso fora do Linux/root (ex.: modo host no Windows).
     """
-    try:
+    with contextlib.suppress(OSError, AttributeError, NotImplementedError):
         os.chown(workspace, 1000, 1000)
-    except (OSError, AttributeError, NotImplementedError):
-        pass
 
 
 def _kill_container(container_name: str) -> None:
@@ -169,15 +168,13 @@ def _kill_container(container_name: str) -> None:
     Matar o processo cliente ``docker run`` nao derruba o container no daemon:
     sem o ``docker kill``, um loop infinito continuaria rodando apos o timeout.
     """
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         # sem flags de tempo: nem toda versao do CLI suporta --time em kill
         subprocess.run(
             ["docker", "kill", container_name],
             capture_output=True,
             timeout=15,
         )
-    except (OSError, subprocess.SubprocessError):
-        pass
 
 
 @tool

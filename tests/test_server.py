@@ -8,7 +8,6 @@ os.environ["LANGSMITH_TRACING"] = "false"
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,10 +32,10 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001, ANN202
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -51,7 +50,7 @@ class AgentRouterModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "agent-router"
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.calls += 1
         return ChatResult(
             generations=[

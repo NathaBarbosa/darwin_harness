@@ -25,9 +25,10 @@ import queue
 import threading
 import uuid
 from collections import deque
-from datetime import datetime, timezone
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -90,7 +91,7 @@ class ThreadStore:
 
     def create(self) -> str:
         thread_id = str(uuid.uuid4())
-        self._threads[thread_id] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._threads[thread_id] = datetime.now(UTC).isoformat(timespec="seconds")
         return thread_id
 
     def list(self) -> list[dict[str, str]]:
@@ -126,7 +127,7 @@ class TraceStore:
         trace.append(
             {
                 "seq": seq,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 "type": event,
                 **data,
             }
@@ -136,7 +137,7 @@ class TraceStore:
         return list(self._traces.get(thread_id, ()))
 
 
-def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tuple[str, dict]]") -> None:
+def _consume_stream(graph: Any, payload: Any, config: dict, out: queue.Queue[tuple[str, dict]]) -> None:
     """Consome o grafo em multi-modo (``messages`` + ``updates`` + ``custom``) na fila.
 
     Roda em thread de fundo:
@@ -221,10 +222,13 @@ def _consume_stream(graph: Any, payload: Any, config: dict, out: "queue.Queue[tu
                                     },
                                 )
                             )
-            elif mode == "custom":
-                if isinstance(chunk, dict) and chunk.get("type") == "subtask":
-                    subtask_data = {k: v for k, v in chunk.items() if k != "type"}
-                    out.put(("subtask", subtask_data))
+            elif (
+                mode == "custom"
+                and isinstance(chunk, dict)
+                and chunk.get("type") == "subtask"
+            ):
+                subtask_data = {k: v for k, v in chunk.items() if k != "type"}
+                out.put(("subtask", subtask_data))
     except Exception as exc:  # falha de modelo/infra: error event, stream limpo
         out.put(("error", {"message": f"{type(exc).__name__}: {exc}"}))
     finally:
