@@ -6,7 +6,7 @@
 # ============================================================================
 
 # ---- Estágio 1: frontend (Vite + React + HeroUI) ---------------------------
-FROM node:24-slim AS webbuild
+FROM node:26-slim AS webbuild
 WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
