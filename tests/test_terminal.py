@@ -25,7 +25,7 @@ class FakeProc:
         self._output = output
         self._timeout_exc = timeout_exc
 
-    def communicate(self, timeout=None):  # noqa: ANN001, ANN202
+    def communicate(self, timeout=None):
         if self._timeout_exc:
             raise subprocess.TimeoutExpired(cmd="x", timeout=timeout)
         return self._output, ""
@@ -42,7 +42,7 @@ def _patch_popen(monkeypatch: pytest.MonkeyPatch, proc: FakeProc) -> dict:
     """Mocka Popen/_kill_tree; devolve registro de chamadas."""
     calls: dict = {"popen": 0, "command": None, "kwargs": {}, "kill": []}
 
-    def fake_popen(command, **kwargs):  # noqa: ANN001, ANN202
+    def fake_popen(command, **kwargs):
         calls["popen"] += 1
         calls["command"] = command
         calls["kwargs"] = kwargs
@@ -57,7 +57,7 @@ def _patch_interrupt(monkeypatch: pytest.MonkeyPatch, decision) -> list:
     """Mocka interrupt registrando o payload; devolve a lista de payloads."""
     seen: list = []
 
-    def fake_interrupt(payload):  # noqa: ANN001, ANN202
+    def fake_interrupt(payload):
         seen.append(payload)
         return decision
 

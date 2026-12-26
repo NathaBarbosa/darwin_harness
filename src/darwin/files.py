@@ -361,6 +361,12 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
 
 
 __all__ = [
-    "read_file", "list_dir", "find_files", "grep_files", "write_file", "edit_file",
-    "resolve_in_scope", "allowed_roots",
+    "allowed_roots",
+    "edit_file",
+    "find_files",
+    "grep_files",
+    "list_dir",
+    "read_file",
+    "resolve_in_scope",
+    "write_file",
 ]

@@ -217,7 +217,7 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 3].rstrip() + "..."
 
 
-def _writer():  # noqa: ANN202
+def _writer():
     """Stream writer do LangGraph (no-op fora de um contexto de streaming)."""
     try:
         return get_stream_writer()
@@ -375,7 +375,7 @@ def validate_plan(raw: Any, max_subtasks: int) -> list[Subtask] | None:
     return subtasks
 
 
-def _make_planner(model: BaseChatModel, settings: Settings):  # noqa: ANN202
+def _make_planner(model: BaseChatModel, settings: Settings):
     max_subtasks = max(1, settings.orchestrator_max_subtasks)
 
     def planner(state: OrchestratorState) -> dict:
@@ -536,7 +536,7 @@ def _execute_worker(payload: WorkerInput, model: BaseChatModel, budget: int) -> 
     return {"status": "complete", "summary": summary, "error": ""}
 
 
-def _make_worker(model: BaseChatModel, settings: Settings):  # noqa: ANN202
+def _make_worker(model: BaseChatModel, settings: Settings):
     budget = max(1, settings.orchestrator_max_tool_calls)
 
     def worker(payload: WorkerInput) -> dict:
@@ -676,7 +676,7 @@ def build_deterministic_report(
     return "\n".join(lines).strip()
 
 
-def _make_synthesizer(model: BaseChatModel):  # noqa: ANN202
+def _make_synthesizer(model: BaseChatModel):
     def synthesize(state: OrchestratorState) -> dict:
         task = str(state.get("task") or "").strip()
         subtasks = list(state.get("subtasks") or [])
@@ -829,28 +829,28 @@ def build_orchestrator_node(settings: Settings | None = None, model: BaseChatMod
 
 
 __all__ = [
-    "AgentSpec",
     "AGENT_SPECS",
+    "EVENT_PREVIEW_CHARS",
+    "EVENT_TYPE",
     "MUTATING_TOOLS",
-    "Subtask",
-    "WorkerResult",
-    "OrchestratorState",
-    "WorkerInput",
+    "OBJECTIVE_MAX_CHARS",
     "PLANNER_PROMPT",
     "SYNTHESIZER_PROMPT",
-    "EVENT_TYPE",
-    "EVENT_PREVIEW_CHARS",
-    "OBJECTIVE_MAX_CHARS",
     "WORKER_RESULT_MAX_CHARS",
-    "tools_for_role",
-    "fallback_plan",
-    "extract_plan_json",
-    "validate_plan",
-    "select_ready",
+    "AgentSpec",
+    "OrchestratorState",
+    "Subtask",
+    "WorkerInput",
+    "WorkerResult",
     "build_deterministic_report",
     "build_orchestrator_graph",
     "build_orchestrator_node",
-    "orchestrator_recursion_limit",
+    "extract_plan_json",
+    "fallback_plan",
     "initial_state",
+    "orchestrator_recursion_limit",
     "run_orchestration",
+    "select_ready",
+    "tools_for_role",
+    "validate_plan",
 ]

@@ -22,6 +22,7 @@ dev = [
     "httpx>=0.27",
     "langgraph-cli[inmem]>=0.5.2",
     "pytest>=8.0.0",
+    "ruff>=0.17.8",
 ]
 
 [build-system]
@@ -33,3 +34,12 @@ packages = ["src/darwin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+extend-exclude = [".sandbox-workspaces-test", ".langgraph_api", "web"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]

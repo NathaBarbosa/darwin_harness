@@ -31,10 +31,10 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -49,7 +49,7 @@ class AgentRouterModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "agent-router"
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.calls += 1
         return ChatResult(
             generations=[
@@ -283,7 +283,7 @@ def test_router_trivial_shortcut_goes_to_agent() -> None:
     assert out["route_reason"] == ""
 
 
-def test_router_routes_research_to_subgraph(monkeypatch) -> None:  # noqa: ANN001
+def test_router_routes_research_to_subgraph(monkeypatch) -> None:
     """Keyword + classificação 'research': subgrafo roteado responde o turno."""
     monkeypatch.setattr(
         research_module,

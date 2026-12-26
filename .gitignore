@@ -1,5 +1,7 @@
 .venv/
 .env
+.env.*
+!.env.example
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -8,5 +10,8 @@ dist/
 build/
 *.egg-info/
 .langgraph_api/
+.sandbox-workspaces-test/
+.coverage
+htmlcov/
 web/node_modules/
 web/dist/

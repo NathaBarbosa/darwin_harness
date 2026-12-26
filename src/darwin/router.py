@@ -4,7 +4,7 @@ O nó ``router`` do grafo principal usa :func:`triage_task` para encaminhar a
 tarefa ao destino adequado: o subgrafo ``deep_research``, o subgrafo
 ``orchestrator`` (multiagente) ou o agente ReAct normal (``agent``).
 
-Triagem semântica (design D1–D4):
+Triagem semântica (design D1-D4):
 
 1. **Atalho sem LLM** — mensagens vazias ou conversa trivial curta
    (saudações, agradecimentos, confirmações) vão direto para ``agent``;
@@ -314,12 +314,12 @@ def decide_route(
 
 
 __all__ = [
+    "AGENT_ROUTE",
+    "ORCHESTRATOR_ROUTE",
+    "RESEARCH_ROUTE",
     "RouteDecision",
     "build_triage_prompt",
+    "decide_route",
     "parse_triage_response",
     "triage_task",
-    "decide_route",
-    "AGENT_ROUTE",
-    "RESEARCH_ROUTE",
-    "ORCHESTRATOR_ROUTE",
 ]

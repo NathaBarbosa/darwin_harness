@@ -82,7 +82,7 @@ def _assert_public_url(url: str) -> None:
 class _SafeRedirectHandler(HTTPRedirectHandler):
     """Revalida o destino de cada redirect antes de seguir (proteção SSRF)."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN202
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         try:
             _assert_public_url(newurl)
         except BlockedURL as exc:
@@ -105,19 +105,19 @@ class _TextExtractor(HTMLParser):
         self._chunks: list[str] = []
         self._skip = 0
 
-    def handle_starttag(self, tag, attrs):  # noqa: ANN001, ANN202
+    def handle_starttag(self, tag, attrs):
         if tag in _SKIP_TAGS:
             self._skip += 1
         elif tag in _BLOCK_TAGS:
             self._chunks.append("\n")
 
-    def handle_endtag(self, tag):  # noqa: ANN001, ANN202
+    def handle_endtag(self, tag):
         if tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
         elif tag in _BLOCK_TAGS:
             self._chunks.append("\n")
 
-    def handle_data(self, data):  # noqa: ANN001, ANN202
+    def handle_data(self, data):
         if not self._skip:
             self._chunks.append(data)
 
@@ -152,7 +152,7 @@ class _DDGParser(HTMLParser):
         self._in_snippet = False
         self._buf = ""
 
-    def handle_starttag(self, tag, attrs):  # noqa: ANN001, ANN202
+    def handle_starttag(self, tag, attrs):
         if tag != "a":
             return
         attrs = dict(attrs)
@@ -169,7 +169,7 @@ class _DDGParser(HTMLParser):
             self._in_snippet = True
             self._buf = ""
 
-    def handle_endtag(self, tag):  # noqa: ANN001, ANN202
+    def handle_endtag(self, tag):
         if tag != "a":
             return
         if self._in_title:
@@ -183,7 +183,7 @@ class _DDGParser(HTMLParser):
                 self.results.append(self._current)
                 self._current = None
 
-    def handle_data(self, data):  # noqa: ANN001, ANN202
+    def handle_data(self, data):
         if self._in_title or self._in_snippet:
             self._buf += data
 
@@ -328,4 +328,4 @@ def web_search(query: str, max_results: int = 5) -> str:
     return format_search_results(query, results)
 
 
-__all__ = ["web_fetch", "web_search", "search_results", "format_search_results", "fetch_page"]
+__all__ = ["fetch_page", "format_search_results", "search_results", "web_fetch", "web_search"]
