@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar origem do PR para main
+        if: github.base_ref == 'main'
+        env:
+          HEAD: ${{ github.head_ref }}
+        run: '[[ "$HEAD" == "develop" || "$HEAD" == hotfix/* ]]'
+
+      - uses: actions/checkout@v7
+
+      - name: Configurar uv e Python
+        uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.11.x"
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Instalar dependencias Python
+        run: uv sync --frozen
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Testes (pytest)
+        run: uv run pytest -q
+
+      - name: Configurar Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Instalar dependencias do frontend
+        working-directory: web
+        run: npm ci
+
+      - name: Lint do frontend (oxlint)
+        working-directory: web
+        run: npm run lint
+
+      - name: Build do frontend
+        working-directory: web
+        run: npm run build

@@ -1,5 +1,8 @@
 # Darwin
 
+[![CI](https://github.com/NathaBarbosa/darwin_harness/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/NathaBarbosa/darwin_harness/actions/workflows/ci.yml)
+[![CD](https://github.com/NathaBarbosa/darwin_harness/actions/workflows/cd.yml/badge.svg?branch=main)](https://github.com/NathaBarbosa/darwin_harness/actions/workflows/cd.yml)
+
 Copiloto pessoal implementado como agente **ReAct** com **LangGraph explícito** (`StateGraph` + `ToolNode`), usando o modelo **Qwen 4** via **NVIDIA** (`langchain-nvidia-ai-endpoints` / `ChatNVIDIA`) e tracing no **LangSmith**.
 
 > O domínio (copiloto pessoal) ainda será detalhado; esta base já traz o ciclo ReAct completo, streaming com `reasoning_content` e tracing configurado.
@@ -12,6 +15,8 @@ hardness_0.1/
 ├── pyproject.toml                # projeto uv (dependências)
 ├── Dockerfile                    # imagem multi-stage da app web (node → python)
 ├── compose.yaml                  # darwin-web: 127.0.0.1:8000 + volumes + docker socket
+├── .github/                      # CI (ci.yml), CD no GHCR (cd.yml), Dependabot e template de PR
+├── LICENSE                       # licença MIT
 ├── src/darwin/
 │   ├── config.py                 # Settings lidas do ambiente / .env
 │   ├── llm.py                    # build_llm() -> ChatNVIDIA (Qwen 4)
@@ -324,10 +329,20 @@ docker compose down            # derruba (dados persistem no volume `darwin-data
 ## Testes
 
 ```powershell
+uv run ruff check .
 uv run pytest -q
 ```
 
 Os testes usam um modelo roteirizado (sem rede) e verificam o ciclo ReAct (chamada de ferramenta → observação → resposta), a memória por `thread_id`, o streaming do CLI, a tool `run_python` (com Docker mockado) e o orquestrador multiagente (validação do plano, despacho paralelo com `Send` e dependências, allowlist/orçamento dos workers, síntese com fallback e eventos `subtask`).
+
+## Repositório, CI e CD
+
+- **Fluxo de branches**: `feature/*` → PR (squash) → `develop` → PR (merge commit) → `main` → deploy; `hotfix/*` → PR → `main` → PR → `develop`. `develop` é a branch padrão.
+- **CI** (`.github/workflows/ci.yml`): em PRs para `develop`/`main`, valida que PRs para `main` vêm de `develop` ou `hotfix/*` e roda `ruff check`, `pytest`, lint e build do frontend no job `ci` (check obrigatório).
+- **CD** (`.github/workflows/cd.yml`): a cada push em `main`, publica a imagem `ghcr.io/nathabarbosa/darwin_harness` (tags `latest` e `sha-<commit>`) no GitHub Container Registry via `GITHUB_TOKEN` e environment `production`. O deploy no servidor é um passo separado, conforme o ambiente de execução.
+- **Proteção**: rulesets em `develop` e `main` exigem PR, check `ci` verde, conversas resolvidas e bloqueiam force push/exclusão; `develop` só aceita squash e `main` só aceita merge commit. Aprovações obrigatórias: `0` (mantenedor solo) — mude para `1` quando houver mais alguém no time.
+- **Qualidade**: Dependabot semanal (uv, npm, GitHub Actions e Docker), secret scanning com push protection, Dependabot alerts/security updates e CodeQL default setup.
+- **Commits**: `feat:`, `fix:`, `docs:`, `chore:`… e releases marcadas com tags `vX.Y.Z`.
 
 ## Próximos passos
 
