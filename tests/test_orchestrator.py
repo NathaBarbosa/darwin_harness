@@ -30,10 +30,10 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -49,10 +49,10 @@ class RoutingChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "routing"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.calls += 1
         message = self.responder(list(messages))
         return ChatResult(generations=[ChatGeneration(message=message)])
@@ -65,10 +65,10 @@ class FailingChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "failing"
 
-    def bind_tools(self, tools, **kwargs):  # noqa: ANN001
+    def bind_tools(self, tools, **kwargs):
         return self
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         raise RuntimeError("modelo fora do ar")
 
 
@@ -101,7 +101,7 @@ def _worker_payload(subtask, deps=None):
     return {"task": "Tarefa original", "subtask": subtask, "deps": deps or {}}
 
 
-def _last_human_text(messages) -> str:  # noqa: ANN001
+def _last_human_text(messages) -> str:
     for message in reversed(messages):
         if getattr(message, "type", "") == "human":
             return str(getattr(message, "content", ""))
@@ -137,7 +137,7 @@ def test_registry_roles_expose_only_allowlisted_tools() -> None:
 
 
 def test_registry_no_mutating_tools_in_any_spec() -> None:
-    assert orch.MUTATING_TOOLS == {"run_terminal", "write_file", "edit_file"}
+    assert {"run_terminal", "write_file", "edit_file"} == orch.MUTATING_TOOLS
     for spec in orch.AGENT_SPECS.values():
         assert not (set(spec.tool_names) & orch.MUTATING_TOOLS), spec.name
         for forbidden in ("run_terminal", "write_file", "edit_file"):
@@ -323,7 +323,7 @@ def test_worker_budget_limits_tool_calls_and_forces_summary() -> None:
     assert "4" not in [obs.strip() for obs in observations]
 
 
-def test_worker_tool_exception_becomes_observation(monkeypatch) -> None:  # noqa: ANN001
+def test_worker_tool_exception_becomes_observation(monkeypatch) -> None:
     @tool
     def boom(x: str) -> str:
         """Ferramenta que explode."""
@@ -676,7 +676,7 @@ def test_orchestrator_node_empty_task_returns_friendly_error() -> None:
     assert "vazia" in message.content
 
 
-def test_orchestrator_node_failure_returns_friendly_error(monkeypatch) -> None:  # noqa: ANN001
+def test_orchestrator_node_failure_returns_friendly_error(monkeypatch) -> None:
     def boom(*args, **kwargs):
         raise RuntimeError("falha ao montar")
 

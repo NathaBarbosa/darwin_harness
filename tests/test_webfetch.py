@@ -28,10 +28,10 @@ class FakeResponse:
     def read(self, n: int = -1) -> bytes:
         return self._body if n in (-1, None) else self._body[:n]
 
-    def __enter__(self):  # noqa: ANN204
+    def __enter__(self):
         return self
 
-    def __exit__(self, *args) -> bool:  # noqa: ANN002
+    def __exit__(self, *args) -> bool:
         return False
 
 
@@ -43,7 +43,7 @@ class FakeOpener:
         self._exc = exc
         self.opened: list[str] = []
 
-    def open(self, request, timeout=None):  # noqa: ANN001, ANN202
+    def open(self, request, timeout=None):
         self.opened.append(request.full_url)
         if self._exc is not None:
             raise self._exc
@@ -82,7 +82,7 @@ DDG_HTML = (
 # --------------------------------------------------------------------------
 
 
-def test_web_fetch_extracts_text(opener) -> None:  # noqa: ANN001
+def test_web_fetch_extracts_text(opener) -> None:
     opener(response=FakeResponse(SAMPLE_HTML))
 
     result = web_fetch.invoke({"url": "https://example.com/pagina"})
@@ -94,7 +94,7 @@ def test_web_fetch_extracts_text(opener) -> None:  # noqa: ANN001
     assert "color:red" not in result  # <style> descartado
 
 
-def test_web_fetch_truncates(opener, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+def test_web_fetch_truncates(opener, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEB_FETCH_MAX_CHARS", "50")
     long_body = b"<html><body><p>" + b"a" * 5000 + b"</p></body></html>"
     opener(response=FakeResponse(long_body))
@@ -118,7 +118,7 @@ def test_web_fetch_blocks_local_addresses() -> None:
         assert "bloqueada" in result.lower(), url
 
 
-def test_web_fetch_rejects_non_textual(opener) -> None:  # noqa: ANN001
+def test_web_fetch_rejects_non_textual(opener) -> None:
     opener(response=FakeResponse(b"\x89PNG fake", content_type="image/png"))
 
     result = web_fetch.invoke({"url": "https://example.com/imagem.png"})
@@ -126,7 +126,7 @@ def test_web_fetch_rejects_non_textual(opener) -> None:  # noqa: ANN001
     assert "não textual" in result
 
 
-def test_web_fetch_http_error(opener) -> None:  # noqa: ANN001
+def test_web_fetch_http_error(opener) -> None:
     opener(exc=urllib.error.HTTPError("https://example.com", 404, "Not Found", None, None))  # type: ignore[arg-type]
 
     result = web_fetch.invoke({"url": "https://example.com/404"})
@@ -134,7 +134,7 @@ def test_web_fetch_http_error(opener) -> None:  # noqa: ANN001
     assert "404" in result
 
 
-def test_web_fetch_network_error(opener) -> None:  # noqa: ANN001
+def test_web_fetch_network_error(opener) -> None:
     opener(exc=urllib.error.URLError("sem rede"))
 
     result = web_fetch.invoke({"url": "https://example.com"})
@@ -156,7 +156,7 @@ def test_safe_redirect_handler_blocks_private_target() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_web_search_returns_results(opener) -> None:  # noqa: ANN001
+def test_web_search_returns_results(opener) -> None:
     opener(response=FakeResponse(DDG_HTML))
 
     result = web_search.invoke({"query": "langgraph", "max_results": 5})
@@ -167,7 +167,7 @@ def test_web_search_returns_results(opener) -> None:  # noqa: ANN001
     assert "Framework para agentes." in result
 
 
-def test_web_search_respects_max_results(opener) -> None:  # noqa: ANN001
+def test_web_search_respects_max_results(opener) -> None:
     opener(response=FakeResponse(DDG_HTML))
 
     result = web_search.invoke({"query": "langgraph", "max_results": 1})
@@ -176,7 +176,7 @@ def test_web_search_respects_max_results(opener) -> None:  # noqa: ANN001
     assert "LangGraph about" not in result
 
 
-def test_web_search_decodes_ddg_redirect_urls(opener) -> None:  # noqa: ANN001
+def test_web_search_decodes_ddg_redirect_urls(opener) -> None:
     opener(response=FakeResponse(DDG_HTML))
 
     result = web_search.invoke({"query": "langgraph"})
@@ -184,7 +184,7 @@ def test_web_search_decodes_ddg_redirect_urls(opener) -> None:  # noqa: ANN001
     assert "https://langgraph.example/about" in result
 
 
-def test_web_search_network_error(opener) -> None:  # noqa: ANN001
+def test_web_search_network_error(opener) -> None:
     opener(exc=urllib.error.URLError("sem rede"))
 
     result = web_search.invoke({"query": "x"})
@@ -192,7 +192,7 @@ def test_web_search_network_error(opener) -> None:  # noqa: ANN001
     assert "falha de rede" in result
 
 
-def test_web_search_no_results(opener) -> None:  # noqa: ANN001
+def test_web_search_no_results(opener) -> None:
     opener(response=FakeResponse(b"<html><body><p>nada aqui</p></body></html>"))
 
     result = web_search.invoke({"query": "xyzabc"})
@@ -200,7 +200,7 @@ def test_web_search_no_results(opener) -> None:  # noqa: ANN001
     assert "nenhum resultado" in result
 
 
-def test_web_search_blocked_challenge_explicit(opener) -> None:  # noqa: ANN001
+def test_web_search_blocked_challenge_explicit(opener) -> None:
     # cenário real observado: HTTP 202 + página de desafio (sem resultados)
     challenge = b"<html><body><form id='challenge-form'>captcha required</form></body></html>"
     response = FakeResponse(challenge)
@@ -214,7 +214,7 @@ def test_web_search_blocked_challenge_explicit(opener) -> None:  # noqa: ANN001
     assert "web_fetch" in result  # orienta fontes alternativas
 
 
-def test_web_search_blocked_captcha_markers(opener) -> None:  # noqa: ANN001
+def test_web_search_blocked_captcha_markers(opener) -> None:
     # HTTP 200 mas com marcadores de CAPTCHA/challenge e sem resultados
     opener(response=FakeResponse(b"<html><body>captcha challenge page</body></html>"))
 
@@ -223,7 +223,7 @@ def test_web_search_blocked_captcha_markers(opener) -> None:  # noqa: ANN001
     assert "bloqueada" in result
 
 
-def test_web_search_results_not_blocked_by_markers(opener) -> None:  # noqa: ANN001
+def test_web_search_results_not_blocked_by_markers(opener) -> None:
     # página de resultados REAIS contendo "challenge" não é bloqueio
     # (falso positivo evitado: marcadores só valem sem resultados)
     html = (

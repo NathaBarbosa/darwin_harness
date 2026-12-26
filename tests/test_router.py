@@ -41,7 +41,7 @@ class ScriptedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "scripted"
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         response = self.responses[self.calls]
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=response)])
@@ -58,7 +58,7 @@ class CapturingChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "capturing"
 
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN202
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self.seen_prompts.append(list(messages))
         self.seen_kwargs.append(dict(kwargs))
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.reply))])
