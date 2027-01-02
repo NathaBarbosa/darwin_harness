@@ -14,7 +14,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---- Estágio 2: runtime Python ----------------------------------------------
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 # docker-ce-cli (sandbox via socket montado — docker-out-of-docker) +
 # git/curl úteis para run_terminal dentro do container.
